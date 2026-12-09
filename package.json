@@ -1,6 +1,6 @@
 {
   "name": "lmzh",
-  "productName": "LMZH",
+  "productName": "LM Manager LMZH",
   "version": "0.1.0",
   "private": true,
   "description": "LMZH: a local, offline LLM runner on llama.cpp",
@@ -9,7 +9,7 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "typecheck": "tsc --noEmit",
-    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs",
+    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs scripts/skills.test.cjs scripts/idle.test.cjs",
     "installer": "node scripts/installer.cjs",
     "installer:public": "node scripts/installer.cjs --public",
     "check": "npm run typecheck && npm run test:guard && npm run build"

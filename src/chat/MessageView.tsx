@@ -2,9 +2,9 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from './Markdown';
 import type { FileAnswer, Message } from './useChat';
 import { versionCount, versionShown } from './versions';
-import { sizeLabel } from './attachments';
-import type { Attachment } from '../lmzh';
-import { IconCheck, IconCopy, IconEdit, IconRetry } from '../components/Icons';
+import { attachmentSize } from './attachments';
+import type { Attachment, ToolUse } from '../lmzh';
+import { IconBranch, IconCheck, IconCopy, IconEdit, IconPin, IconRetry } from '../components/Icons';
 import { whText as energyText } from '../models/PowerCard';
 
 /**
@@ -28,8 +28,58 @@ export type MessageActions = {
   onVersion: (k: number) => void;
   onFiles?: (a: FileAnswer) => void; // the answer to "read these files?"
   onFileSetting?: () => void; // opens Settings at Allow files reading
+  onTool?: (a: FileAnswer) => void; // the answer to "use this tool?"
   showEnergy?: boolean; // the energy and cost setting (off by default)
+  pinned?: string[]; // the skills pinned in this chat
+  onPin?: (skill: string, on: boolean) => void; // pins or unpins a skill for the whole chat
+  onBranch?: () => void; // a new chat with everything up to this answer
 };
+
+const TOOL_STATE: Record<ToolUse['status'], string> = { asking: 'Waiting for your OK', running: 'Running…', done: 'Done', denied: 'Not allowed', error: 'Failed' };
+
+/** One skill read or tool use in a reply: a question card while it waits for the user, then a line with its answer folded away. */
+function ToolRow({ t, a }: { t: ToolUse; a: MessageActions }) {
+  const [open, setOpen] = useState(false);
+  if (t.status === 'asking' && t.name === 'save_skill') {
+    // skill-maker wants to save the skill it wrote: the user sees all of it and says yes or no.
+    return (
+      <div className="files-ask tool-ask" role="group" aria-label="Save the new skill">
+        <div className="files-ask-title">{t.label}?</div>
+        <pre className="tool-args mono">{t.args}</pre>
+        <div className="row-sub">It is saved in your skills and checked by the NVIDIA skill scanner first. Skills are text: LMZH never runs anything from them.</div>
+        <div className="files-ask-actions">
+          <button className="btn primary" onClick={() => a.onTool?.('once')}>Save the skill</button>
+          <button className="btn" onClick={() => a.onTool?.('deny')}>Don't save</button>
+        </div>
+      </div>
+    );
+  }
+  if (t.status === 'asking') {
+    return (
+      <div className="files-ask tool-ask" role="group" aria-label="Allow this tool">
+        <div className="files-ask-title">Use the tool {t.label}?</div>
+        <pre className="tool-args mono">{t.args}</pre>
+        <div className="row-sub">The model asks to use this tool with what is shown above. The tool runs as a program on this PC.</div>
+        <div className="files-ask-actions">
+          <button className="btn primary" onClick={() => a.onTool?.('once')}>Allow this once</button>
+          <button className="btn" onClick={() => a.onTool?.('always')}>Always allow this tool in this chat</button>
+          <button className="btn" onClick={() => a.onTool?.('deny')}>Don't allow</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={`tool-use ${t.status}`}>
+      <button className="tool-line" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span className="tool-dot" aria-hidden="true" />
+        <span className="tool-label">{t.label}</span>
+        <span className="faint">{TOOL_STATE[t.status]}</span>
+        {t.result !== undefined && <span className="chev" aria-hidden="true">{open ? '⌄' : '›'}</span>}
+      </button>
+      {open && t.result !== undefined && <pre className="tool-result mono">{t.result}</pre>}
+    </div>
+  );
+}
 
 /** "< 2 / 3 >" between the versions of this place in the conversation. */
 function Versions({ m, a }: { m: Message; a: MessageActions }) {
@@ -46,18 +96,33 @@ function Versions({ m, a }: { m: Message; a: MessageActions }) {
 }
 
 /** The cards for a sent message's attachments; one opens to show its text. */
-function AttachmentCards({ list }: { list: Attachment[] }) {
+function AttachmentCards({ list, a }: { list: Attachment[]; a?: MessageActions }) {
   const [open, setOpen] = useState(-1);
   return (
     <div className="sent-attachments">
       <div className="attach-row">
         {list.map((f, i) => (
-          <button className={`attach-card ${open === i ? 'on' : ''}`} key={`${f.name}-${i}`} onClick={() => setOpen(open === i ? -1 : i)}>
-            <span className="attach-name">{f.name}</span><span className="attach-size">{sizeLabel(f.text)}</span>
+          <button className={`attach-card ${open === i ? 'on' : ''} ${f.image ? 'picture' : ''}`} key={`${f.name}-${i}`} onClick={() => setOpen(open === i ? -1 : i)}>
+            {f.image && <img className="attach-thumb" src={f.image} alt="" />}
+            <span className="attach-name">{f.name}</span><span className="attach-size">{attachmentSize(f)}</span>
           </button>
-        ))}
+        )).flatMap((card, i) => {
+          // A skill sent with "/name": a pin keeps it on for every message of this chat.
+          const skill = list[i].name.match(/^Skill: ([\w.-]+)$/)?.[1];
+          if (!skill || !a?.onPin) return [card];
+          const on = !!a.pinned?.includes(skill);
+          return [card, (
+            <button key={`pin-${i}`} className={`pin-btn ${on ? 'on' : ''}`} onClick={() => a.onPin!(skill, !on)} aria-pressed={on}
+              aria-label={on ? `Unpin ${skill}` : `Pin ${skill} for this chat`}
+              data-tip={on ? 'Pinned: used for every message in this chat. Click to unpin.' : 'Pin: use this skill for every message in this chat'}>
+              <IconPin />
+            </button>
+          )];
+        })}
       </div>
-      {open >= 0 && list[open] && <pre className="attach-preview">{list[open].text.slice(0, 20000)}</pre>}
+      {open >= 0 && list[open] && (list[open].image
+        ? <img className="attach-picture" src={list[open].image} alt={list[open].name} />
+        : <pre className="attach-preview">{list[open].text.slice(0, 20000)}</pre>)}
     </div>
   );
 }
@@ -87,7 +152,7 @@ function UserMessage({ m, a }: { m: Message; a: MessageActions }) {
   }
   return (
     <div className="msg user">
-      {m.attachments?.length ? <AttachmentCards list={m.attachments} /> : null}
+      {m.attachments?.length ? <AttachmentCards list={m.attachments} a={a} /> : null}
       {m.content && <div className="bubble">{m.content}</div>}
       <div className="user-actions">
         <Versions m={m} a={a} />
@@ -119,7 +184,7 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
   if (m.role === 'user') return <UserMessage m={m} a={a} />;
 
   const copy = () => window.lmzh.copy(m.content).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400); });
-  const waiting = m.status === 'streaming' && !m.content && !m.reasoning && !m.permission;
+  const waiting = m.status === 'streaming' && !m.content && !m.reasoning && !m.permission && !m.tools?.some((t) => t.status === 'asking');
   const where = (m.asked ?? []).map((f) => f.path);
 
   return (
@@ -145,6 +210,7 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
       )}
       {m.notice === 'files-denied' && <div className="note">Not read: you chose not to allow it.</div>}
       {m.skipped?.length ? <div className="note">Not read: {m.skipped.join('; ')}.</div> : null}
+      {m.tools?.length ? <div className="tool-uses">{m.tools.map((t) => <ToolRow key={t.id} t={t} a={a} />)}</div> : null}
       {waiting && m.switching && <div className="note switching">{m.switching}</div>}
       {waiting && <div className="dots"><span /><span /><span /></div>}
       {m.content && <Markdown text={m.content} />}
@@ -159,6 +225,7 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
           <Versions m={m} a={a} />
           {m.content && <Act label={copied ? 'Copied' : 'Copy'} icon={copied ? <IconCheck /> : <IconCopy />} onClick={copy} className={copied ? 'done' : ''} />}
           <Act label="Retry" tip="Retry: ask again for a new version" icon={<IconRetry />} className="retry" disabled={!a.canAct} onClick={a.onRetry} />
+          {a.onBranch && <Act label="Branch" tip="Branch from here: a new chat with everything up to this answer (this chat stays as it is)" icon={<IconBranch />} className="branch" disabled={!a.canAct} onClick={a.onBranch} />}
           {m.tokensPerSec ? <span>{m.tokensPerSec.toFixed(0)} tokens/s · {m.tokens} tokens{m.energyWh && a.showEnergy ? ` · ${energyText(m.energyWh)}` : ''}</span> : null}
           {m.auto && m.model ? <span className="auto-tag" data-tip={m.auto}>Auto · {m.model}</span> : null}
         </div>

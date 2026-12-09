@@ -11,7 +11,7 @@ const path = require('node:path');
 const paths = require('./paths.cjs');
 
 const MODEL_NAME = 'Qwen3.5-0.8B-Q4_K_M.gguf';
-const SERVER = () => path.join(paths.binDir(), 'llama', 'llama-server.exe');
+const SERVER = () => require('./engines.cjs').cpuServer();
 const START_LIMIT_MS = 60000;
 
 let child = null;
@@ -63,7 +63,7 @@ function start(logDir) {
     if (!file) { state = { ...state, status: 'missing', error: 'The helper model is not installed.' }; return state; }
     if (!fs.existsSync(SERVER())) {
       failedAt = Date.now();
-      state = { status: 'error', port: 0, key: '', error: 'The llama.cpp engine is missing (bin/llama).' };
+      state = { status: 'error', port: 0, key: '', error: 'The llama.cpp engine is missing.' };
       return state;
     }
     const port = await freePort();

@@ -39,7 +39,7 @@ export function ServerScreen({ engine }: { engine: EngineState }) {
   useEffect(() => { if (st && !port) setPort(String(st.port)); }, [st, port]);
   if (!st) return <div className="page"><h2>Local server</h2></div>;
 
-  const base = `http://127.0.0.1:${st.port}/v1`;
+  const base = `http://127.0.0.1:${st.running && st.activePort ? st.activePort : st.port}/v1`;
   const configure = async (p: Parameters<typeof window.lmzh.server.configure>[0]) => {
     setErr('');
     try { setSt(await window.lmzh.server.configure(p)); } catch (e) { setErr(String((e as Error).message).replace(/^.*Error: /, '')); }
@@ -75,6 +75,7 @@ export function ServerScreen({ engine }: { engine: EngineState }) {
               onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
           </label>
         </div>
+        {st.running && st.notice && <div className="note pad-row">{st.notice}</div>}
         {(st.error || err) && <div className="note error pad-row">{err || st.error}</div>}
         <CopyField label="Address" value={base} />
         <div className="row">

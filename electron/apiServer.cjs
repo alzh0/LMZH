@@ -12,21 +12,26 @@ const LOG_MAX = 200;
 
 let server = null;
 let inFlight = 0; // requests passed on to the engine and not finished yet
-let state = { running: false, port: 0, error: '' };
+let state = { running: false, port: 0, error: '', notice: '' };
 const log = [];
 const listeners = new Set();
+
+/** LMZH's own default port (a port the user picked is kept). */
+const DEFAULT_PORT = 7020;
+const TRIES = 20; // when the port is taken: the next free one of the following ports
 
 function config() {
   const s = settings.get().server || {};
   const key = s.key || `lmzh-${crypto.randomBytes(18).toString('hex')}`;
-  const cfg = { port: Number(s.port) || 1234, requireKey: s.requireKey !== false, key, autoStart: !!s.autoStart };
+  const cfg = { port: Number(s.port) || DEFAULT_PORT, requireKey: s.requireKey !== false, key, autoStart: !!s.autoStart };
   if (!s.key) settings.update({ server: cfg });
   return cfg;
 }
 
 function emit(kind, data) { for (const fn of listeners) fn(kind, data); }
 function setState(p) { state = { ...state, ...p }; emit('state', status()); }
-function status() { return { ...state, ...config() }; }
+/** `port` is the chosen port; `activePort` the one in use while running (another one if it was taken). */
+function status() { const c = config(); return { ...state, ...c, activePort: state.running ? state.port : 0 }; }
 
 function record(req, code, started) {
   const entry = { time: Date.now(), method: req.method, path: req.url.split('?')[0], status: code, ms: Date.now() - started };
@@ -66,18 +71,39 @@ function handle(req, res) {
     return fail(res, 401, 'Missing or wrong API key. Copy the key from LMZH → Local server.');
   }
 
-  const eng = engine.status();
+  const slots = require('./slots.cjs');
   if (req.method === 'GET' && path === '/v1/models') {
-    const data = eng.status === 'ready' ? [{ id: eng.model, object: 'model', owned_by: 'lmzh' }] : [];
+    // Every loaded model: the main one first, then the extras kept loaded alongside it.
+    const data = slots.ready().map((m) => ({ id: m.model, object: 'model', owned_by: 'lmzh' }));
     return reply(res, 200, { object: 'list', data });
   }
   if (req.method !== 'POST' || !ALLOWED.has(path)) return fail(res, 404, `LMZH does not serve ${req.method} ${path}.`);
-  if (eng.status !== 'ready') return fail(res, 503, 'No model is loaded in LMZH. Load one first.');
+  if (engine.status().status !== 'ready') return fail(res, 503, 'No model is loaded in LMZH. Load one first.');
 
-  // Pass it on to the engine (also on 127.0.0.1) with the engine's own private key.
+  // The request names a model ("model"): the loaded one with that name answers; otherwise the main one.
+  const chunks = [];
+  let size = 0;
+  let tooBig = false;
+  req.on('data', (c) => { size += c.length; if (size > BODY_LIMIT) { tooBig = true; req.destroy(); } else chunks.push(c); });
+  req.on('end', () => {
+    if (tooBig) return;
+    const body = Buffer.concat(chunks);
+    let asked = '';
+    try { asked = String(JSON.parse(body.toString('utf8')).model || ''); } catch { /* not JSON: the engine answers why */ }
+    const eng = slots.find(asked) || engine.status();
+    forward(req, res, path, eng, body);
+  });
+  req.on('error', () => { if (!res.headersSent) fail(res, 400, 'The request could not be read.'); });
+  req.on('close', () => { if (tooBig && !res.headersSent) fail(res, 413, 'The request is too big.'); });
+}
+
+const BODY_LIMIT = 100 * 1024 * 1024; // pictures can make requests big
+
+/** Passes the request on to the engine (also on 127.0.0.1) with the engine's own private key. */
+function forward(req, res, path, eng, body) {
   const up = http.request({
     host: '127.0.0.1', port: eng.port, path, method: 'POST',
-    headers: { 'Content-Type': req.headers['content-type'] || 'application/json', Authorization: `Bearer ${eng.key}` },
+    headers: { 'Content-Type': req.headers['content-type'] || 'application/json', Authorization: `Bearer ${eng.key}`, 'Content-Length': body.length },
   }, (upRes) => {
     res.writeHead(upRes.statusCode || 502, {
       'Content-Type': upRes.headers['content-type'] || 'application/json',
@@ -88,29 +114,41 @@ function handle(req, res) {
   up.on('error', () => { if (!res.headersSent) fail(res, 502, 'The engine did not answer.'); else res.end(); });
   res.on('close', () => up.destroy()); // the caller hung up: stop the engine's work too
   inFlight++;
+  require('./idle.cjs').touch(); // a request counts as use (auto-unload)
   let counted = true;
   const done = () => { if (counted) { counted = false; inFlight--; } };
   res.on('close', done);
   up.on('error', done);
-  req.pipe(up);
+  up.end(body);
 }
 
+/**
+ * Starts the server on the chosen port. If another program already uses it, the next free port of the
+ * following ones is used instead, and the note says so (the setting itself is not changed).
+ */
 function start() {
   if (server) return Promise.resolve(status());
   const { port } = config();
-  return new Promise((resolve) => {
+  const tryPort = (p) => new Promise((resolve) => {
     const s = http.createServer(handle);
-    s.on('error', (e) => {
-      server = null;
-      setState({ running: false, error: e.code === 'EADDRINUSE' ? `Port ${port} is already used by another program. Pick another port.` : e.message });
-      resolve(status());
-    });
-    s.listen(port, '127.0.0.1', () => {
-      server = s;
-      setState({ running: true, port: s.address().port, error: '' });
-      resolve(status());
-    });
+    s.once('error', (e) => resolve({ error: e }));
+    s.listen(p, '127.0.0.1', () => resolve({ server: s }));
   });
+  return (async () => {
+    for (let p = port; p < Math.min(65536, port + TRIES); p++) {
+      const r = await tryPort(p);
+      if (r.server) {
+        server = r.server;
+        const used = r.server.address().port;
+        setState({ running: true, port: used, error: '',
+          notice: used !== port ? `Port ${port} is used by another program, so LMZH uses port ${used} for now. Programs that talk to LMZH need ${used} (or pick another port here).` : '' });
+        return status();
+      }
+      if (r.error.code !== 'EADDRINUSE') { setState({ running: false, error: r.error.message, notice: '' }); return status(); }
+    }
+    setState({ running: false, error: `Ports ${port} to ${Math.min(65535, port + TRIES - 1)} are all used by other programs. Pick another port.`, notice: '' });
+    return status();
+  })();
 }
 
 function stop() {
@@ -120,7 +158,7 @@ function stop() {
   return new Promise((resolve) => {
     s.close(() => resolve());
     s.closeAllConnections?.();
-  }).then(() => { setState({ running: false, port: 0 }); return status(); });
+  }).then(() => { setState({ running: false, port: 0, notice: '' }); return status(); });
 }
 
 /** Saves port / requireKey / autoStart; a new key on request. Restarts if running. */

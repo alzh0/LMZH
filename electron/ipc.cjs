@@ -24,6 +24,14 @@ const power = require('./power.cjs');
 const helper = require('./helper.cjs');
 const discover = require('./discover.cjs');
 const fileaccess = require('./fileaccess.cjs');
+const skills = require('./skills.cjs');
+const mcp = require('./mcp.cjs');
+const scanner = require('./scanner.cjs');
+const engines = require('./engines.cjs');
+const report = require('./report.cjs');
+const idle = require('./idle.cjs');
+const slots = require('./slots.cjs');
+const hub = require('./hub.cjs');
 
 const LOGS = require('./paths.cjs').logsDir();
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
@@ -56,7 +64,31 @@ function loadSettingsFor(m) {
 }
 
 function listModels() {
-  return models.list(settings.get()).map((m) => ({ ...m, load: loadSettingsFor(m) }));
+  const all = models.list(settings.get());
+  return all.map((m) => {
+    const drafts = draftsFor(m, all);
+    const load = loadSettingsFor(m);
+    // A saved draft model is kept only while it is still there and still fits the model.
+    load.draft = drafts.includes(m.load?.draft) ? m.load.draft : '';
+    return { ...m, load, drafts, tools: toolsRating(m) };
+  });
+}
+
+/**
+ * Draft models for speculative decoding: models with the very same vocabulary (so the big model can
+ * check their guesses) and at most a third of its size (so guessing is quick), not split in parts.
+ */
+function draftsFor(m, all) {
+  if (!m.info?.vocab) return [];
+  return all.filter((d) => d.file !== m.file && d.info?.vocab === m.info.vocab && d.size > 0 && d.size * 3 <= m.size
+    && !/-\d{5}-of-\d{5}\.gguf$/i.test(d.file) && !/embed|rerank|mmproj|^mtp-|[-_]mtp[-_.]/i.test(path.basename(d.file)))
+    .sort((a, b) => a.size - b.size).map((d) => d.file);
+}
+
+/** How well this model can use skills and tools (from its chat template and size). */
+function toolsRating(m) {
+  const t = m.info?.toolTemplate;
+  return require('./toolfit.cjs').rate(t === true ? 'tools' : t === false ? 'plain' : null, m.info?.sizeLabel, m.size, `${m.name} ${path.basename(m.file)}`);
 }
 
 /** The helper AI's judge for the auto switch, when the helper is on (null otherwise). */
@@ -65,16 +97,31 @@ function helperJudge() {
   return h.on && h.installed ? (text) => helper.judge(text, LOGS) : null;
 }
 
-/** Speeds measured on this PC, per model file: { tps, at }. */
+/** The "Allow spilling to RAM" setting: off unless the user turned it on. */
+const spillOn = () => settings.get().spill === true;
+
+/** Speeds measured on this PC, per model file: { tps, at }, for the engine in use (each engine runs at its own speed). */
 function speeds() {
   const s = settings.get().speeds;
-  return s && typeof s === 'object' ? s : {};
+  const all = s && typeof s === 'object' ? s : {};
+  const id = engines.using();
+  if (id === 'cuda') return Object.fromEntries(Object.entries(all).filter(([k]) => !k.includes('|')));
+  const pre = `${id}|`;
+  return Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith(pre)).map(([k, v]) => [k.slice(pre.length), v]));
+}
+/** The key a speed is kept under: the file for the NVIDIA engine (as before engines), engine|file for the others. */
+const speedKey = (file) => (engines.using() === 'cuda' ? file : `${engines.using()}|${file}`);
+
+/** The hardware as a new main model sees it: the extra models kept loaded hold part of the card. */
+function withoutExtras(hw) {
+  const held = slots.heldMB().gpu;
+  return held && hw.gpu ? { ...hw, gpu: { ...hw.gpu, totalMB: Math.max(0, hw.gpu.totalMB - held) } } : hw;
 }
 
 /** The models with their "Will it fit?" verdict, tuned by the speeds measured so far. */
 async function listWithFit() {
-  const hw = await hardware.specs();
-  const freeMB = engine.freeForModelsMB();
+  const hw = withoutExtras(await hardware.specs());
+  const freeMB = engine.freeForModelsMB() - slots.heldMB().host;
   const measured = speeds();
   const all = listModels();
   // A split model's measured speed is for all its parts, so its estimate must be too.
@@ -89,7 +136,7 @@ async function listWithFit() {
     if (split && split[1] !== '00001') return m;
     const size = split ? splitSize(m.file) : m.size;
     if (!m.info?.layers || size < 50e6) return m;
-    return { ...m, fit: willfit.estimate(size, m.info, m.load, hw, freeMB, m.load.mode === 'auto' ? measured[m.file]?.tps || 0 : 0, calibration) };
+    return { ...m, fit: willfit.estimate(size, m.info, m.load, hw, freeMB, m.load.mode === 'auto' ? measured[m.file]?.tps || 0 : 0, calibration, spillOn()) };
   });
 }
 
@@ -115,10 +162,10 @@ function recordSpeed(file, tps) {
   if (warmingUp === file) { warmingUp = ''; return false; }
   const m = listModels().find((x) => x.file === file);
   if (!m || m.load.mode !== 'auto' || !(tps > 0) || tps > 5000) return false;
-  const all = speeds();
-  const old = all[file]?.tps;
+  const old = speeds()[file]?.tps;
   const next = old ? old * 0.6 + tps * 0.4 : tps;
-  settings.update({ speeds: { ...all, [file]: { tps: Math.round(next * 10) / 10, at: Date.now() } } });
+  const stored = settings.get().speeds || {};
+  settings.update({ speeds: { ...stored, [speedKey(file)]: { tps: Math.round(next * 10) / 10, at: Date.now() } } });
   return true;
 }
 
@@ -126,8 +173,10 @@ async function loadModel(file, force = false) {
   const m = listModels().find((x) => x.file === file);
   if (!m) throw new Error('That model is no longer in your model folders.');
   settings.update({ lastModel: file });
-  await colibri.stop(); // one model at a time
-  return engine.load(LOGS, { name: m.name, file: m.file, ...m.load }, force);
+  // Already loaded alongside: it becomes the main model at once.
+  if (slots.has(file)) { const st = slots.swap(file); if (st) return st; }
+  await colibri.stop(); // Colibri runs alone
+  return engine.load(LOGS, { name: m.name, file: m.file, ...m.load, layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' }, force);
 }
 
 /** At start: load the model used last (or the copy in the project's models folder). */
@@ -181,6 +230,7 @@ function wire() {
   ipcMain.handle('desktop:status', () => desktop.status());
   ipcMain.handle('desktop:set', (_e, patch) => desktop.set(patch || {}));
   ipcMain.handle('data:export', (e, toFile) => exporter.exportAll(BrowserWindow.fromWebContents(e.sender), toFile));
+  ipcMain.handle('chats:export', (e, id, format, toFile) => exporter.exportChat(BrowserWindow.fromWebContents(e.sender), id, format, toFile));
   ipcMain.handle('prefs:get', () => prefs.get());
   ipcMain.handle('prefs:set', (_e, patch) => prefs.set(patch || {}));
   ipcMain.handle('internet:status', () => internet.status());
@@ -192,7 +242,65 @@ function wire() {
   ipcMain.handle('files:find', (_e, text) => fileaccess.find(String(text || '')));
   ipcMain.handle('files:allowed', (_e, chatId) => fileaccess.alwaysAllowed(String(chatId || '')));
   ipcMain.handle('files:read', (_e, paths, chatId, answer) => fileaccess.read(paths, String(chatId || ''), String(answer || '')));
-  ipcMain.handle('files:forget', (_e, chatId) => fileaccess.forget(String(chatId || '')));
+  ipcMain.handle('files:forget', (_e, chatId) => { mcp.forget(String(chatId || '')); return fileaccess.forget(String(chatId || '')); });
+  ipcMain.handle('skills:status', () => skills.status());
+  ipcMain.handle('skills:set', (_e, patch) => skills.set(patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('skills:add', (e) => skills.add(BrowserWindow.fromWebContents(e.sender)));
+  ipcMain.handle('skills:remove', (_e, id) => skills.remove(String(id || '')));
+  ipcMain.handle('skills:load', (_e, name) => skills.load(String(name || '')));
+  ipcMain.handle('skills:readFile', (_e, name, file) => skills.readFile(String(name || ''), String(file || '')));
+  ipcMain.handle('skills:system', () => skills.systemText());
+  ipcMain.handle('mcp:status', () => mcp.status());
+  ipcMain.handle('mcp:add', (e, srv) => mcp.add(srv && typeof srv === 'object' ? srv : {}, BrowserWindow.fromWebContents(e.sender)));
+  ipcMain.handle('scanner:status', () => scanner.status());
+  ipcMain.handle('scanner:set', (e, on) => scanner.set(BrowserWindow.fromWebContents(e.sender), on === true));
+  // Engines: the choice reloads the model that is loaded, so it runs on the chosen engine at once.
+  // Report a problem: nothing leaves the PC unless the user picks "Send on GitHub" (Internet on).
+  ipcMain.handle('report:snapshot', (e) => report.snapshot(BrowserWindow.fromWebContents(e.sender)));
+  ipcMain.handle('report:compose', (_e, opts) => report.compose(opts && typeof opts === 'object' ? opts : {}));
+  ipcMain.handle('report:copy', (_e, text) => report.copy(text));
+  ipcMain.handle('report:save', (e, text, withShot, toFile) => report.save(BrowserWindow.fromWebContents(e.sender), text, withShot === true, toFile));
+  ipcMain.handle('report:github', (_e, text, title, withShot) => report.github(text, title, withShot === true, !!process.env.LMZH_SELFTEST));
+  // The LMZH Hub (ready, switched off until its repository is public).
+  ipcMain.handle('skills:saveNew', (e, skill) => skills.saveNew(BrowserWindow.fromWebContents(e.sender), skill));
+  ipcMain.handle('hub:status', () => hub.status());
+  ipcMain.handle('hub:set', (_e, on) => hub.set(on === true));
+  ipcMain.handle('hub:browse', () => hub.browse());
+  ipcMain.handle('hub:install', (e, id) => hub.install(BrowserWindow.fromWebContents(e.sender), String(id)));
+  ipcMain.handle('hub:sharePreset', (e, id) => hub.sharePreset(BrowserWindow.fromWebContents(e.sender), String(id)));
+  // Several models at once: extra models kept loaded alongside the main one.
+  ipcMain.handle('slots:list', () => slots.list());
+  ipcMain.handle('slots:load', async (_e, file) => {
+    const m = listModels().find((x) => x.file === String(file));
+    if (!m) throw new Error('That model is no longer in your model folders.');
+    return slots.load(LOGS, { name: m.name, file: m.file, ...m.load, layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' });
+  });
+  ipcMain.handle('slots:unload', (_e, file) => slots.unload(String(file)));
+  slots.onChange((list) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('slots:update', list); });
+  ipcMain.handle('idle:get', () => idle.config());
+  ipcMain.handle('idle:set', (_e, patch) => idle.set(patch));
+  ipcMain.handle('idle:touch', (_e, start) => { idle.touch(start === true ? true : start === false ? false : undefined); return true; });
+  idle.start();
+  ipcMain.handle('spill:get', () => spillOn());
+  ipcMain.handle('spill:set', (_e, on) => { settings.update({ spill: on === true }); return spillOn(); });
+  ipcMain.handle('engines:status', () => engines.status());
+  ipcMain.handle('engines:set', async (_e, choice) => {
+    const before = engines.using();
+    const st = await engines.set(String(choice));
+    const now = engine.status();
+    if (st.using !== before && now.status === 'ready' && now.file) loadModel(now.file).catch(() => {});
+    return st;
+  });
+  ipcMain.handle('engines:download', (_e, id) => engines.download(String(id)));
+  ipcMain.handle('engines:cancel', () => engines.cancel());
+  ipcMain.handle('engines:remove', (_e, id) => engines.remove(String(id)));
+  engines.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engines:update', job); });
+  ipcMain.handle('mcp:remove', (_e, id) => mcp.remove(String(id || '')));
+  ipcMain.handle('mcp:set', (_e, patch) => mcp.set(patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('mcp:tools', () => mcp.tools().map(({ key, serverName, tool, spec }) => ({ key, serverName, tool, spec })));
+  ipcMain.handle('mcp:allowed', (_e, chatId, key) => mcp.alwaysAllowed(String(chatId || ''), String(key || '')));
+  ipcMain.handle('mcp:call', (_e, chatId, key, args, answer) => mcp.call(String(chatId || ''), String(key || ''), args, String(answer || '')));
+  mcp.onChange((st) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('mcp:update', st); });
   ipcMain.handle('discover:search', (_e, q) => discover.search(String(q || '')));
   ipcMain.handle('discover:query', (_e, opts) => discover.query(opts || {}));
   ipcMain.handle('discover:files', (_e, id) => discover.files(String(id || '')));
@@ -230,7 +338,7 @@ function wire() {
     const tb = Number(totalB) || 0; const ab = Number(activeB) || 0;
     const info = tb > 0 && ab > 0 && ab < tb
       ? { layers: 0, experts: 64, expertsUsed: 8, sizeLabel: `${tb}B-A${ab}B` } : null;
-    return willfit.estimate(size, info, { context: 16384, kvCache: 'f16' }, await hardware.specs(), engine.freeForModelsMB());
+    return willfit.estimate(size, info, { context: 16384, kvCache: 'f16' }, withoutExtras(await hardware.specs()), engine.freeForModelsMB() - slots.heldMB().host, 0, 1, spillOn());
   });
   ipcMain.handle('models:folders', () => settings.get().modelFolders);
   ipcMain.handle('models:setLoad', (_e, file, load) => {
@@ -242,8 +350,10 @@ function wire() {
     const mode = load?.mode === 'manual' ? 'manual' : 'auto';
     const kvCache = KV_TYPES.includes(load?.kvCache) ? load.kvCache : 'f16';
     const flashAttn = FA_MODES.includes(load?.flashAttn) ? load.flashAttn : 'auto';
+    const m = listModels().find((x) => x.file === String(file));
+    const draft = m.drafts.includes(load?.draft) ? load.draft : ''; // only a model that fits it
     const all = settings.get().models;
-    settings.update({ models: { ...all, [String(file)]: { mode, gpuLayers, cpuMoe, context, kvCache, flashAttn } } });
+    settings.update({ models: { ...all, [String(file)]: { mode, gpuLayers, cpuMoe, context, kvCache, flashAttn, draft } } });
     return listWithFit();
   });
   ipcMain.handle('system:memory', () => ({ totalMB: Math.round(os.totalmem() / 1048576), freeMB: Math.round(os.freemem() / 1048576) }));
@@ -290,4 +400,4 @@ function wire() {
   });
 }
 
-module.exports = { wire, loadStartModel, listModels, loadModel, CONTEXTS };
+module.exports = { wire, loadStartModel, listModels, loadModel, CONTEXTS, listWithFitForTest: listWithFit };

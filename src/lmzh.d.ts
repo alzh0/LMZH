@@ -16,6 +16,14 @@ export type EngineState = {
   load: LoadSettings | null;
   /** Set when the Colibri engine runs the model; llama.cpp otherwise. */
   backend?: 'colibri';
+  /** The model did not fit in graphics memory and "Allow spilling to RAM" is off. */
+  needsSpill?: boolean;
+  /** The loaded model has its picture add-on: it can see images. */
+  vision?: boolean;
+  /** The context was lowered to this so the model fits in graphics memory. */
+  contextLowered?: number;
+  /** Auto-unload freed the graphics card: the model it was, loaded again by the next message. */
+  idleUnloaded?: { file: string; name: string; minutes: number } | null;
 };
 
 export type MemoryPlan = { gpuLayers: number; splitLayers: number; gpuMB: number; hostMB: number; freeMB: number };
@@ -29,24 +37,60 @@ export type ModelInfo = {
 export type LoadSettings = {
   mode: 'auto' | 'manual'; gpuLayers: number; cpuMoe: number; context: number;
   kvCache: 'f16' | 'q8_0' | 'q4_0'; flashAttn: 'auto' | 'on' | 'off';
+  /** A draft model (speculative decoding), or '' for none. */
+  draft?: string;
 };
 
 export type ModelEntry = {
   file: string; folder: string; size: number; quant: string; name: string;
-  info: ModelInfo | null; load: LoadSettings; fit?: FitVerdict;
+  info: ModelInfo | null; load: LoadSettings; fit?: FitVerdict; tools?: ToolsRating; /** Models that can draft for it (same vocabulary, much smaller). */ drafts?: string[]; /** Its picture add-on (mmproj), when there is one. */ vision?: string;
 };
+
+/** How well a model can use skills and tools: from its chat template and size. */
+export type ExtraModel = { file: string; name: string; status: 'idle' | 'loading' | 'ready' | 'error' | 'risky'; error: string; phase?: string; context?: number; vision?: boolean };
+export type HubItem = { id: string; kind: 'preset' | 'skill'; name: string; description: string; author: string };
+export type EngineId = 'cuda' | 'rocm' | 'sycl' | 'vulkan' | 'cpu';
+export type EngineJob = { id: EngineId; received: number; total: number; state: 'downloading' | 'unpacking' | 'done' | 'error' | 'cancelled'; error: string };
+export type EnginesStatus = {
+  choice: 'auto' | EngineId; auto: EngineId; using: EngineId; suggest: '' | EngineId;
+  gpus: { name: string; vendor: 'nvidia' | 'amd' | 'intel' | 'other'; integrated: boolean; driver: string }[];
+  engines: { id: EngineId; label: string; beta: boolean; installed: boolean; download: number; downloaded: boolean }[];
+  job: EngineJob | null;
+};
+export type ToolsRating = { level: 'good' | 'ok' | 'weak' | 'none' | 'unknown'; note: string };
 
 /** "Will it fit?": how well a model fits on this PC and roughly how fast it writes. */
 export type FitVerdict = {
   level: 'fits' | 'partly' | 'slow' | 'no';
   needBytes: number; cardBytes: number; systemBytes: number;
   tokensPerSec: number; measured: boolean;
+  /** "Allow spilling to RAM" is off and the model does not fit in graphics memory alone. */
+  needsSpill?: boolean;
+  /** The longest context that fits in graphics memory with this conversation-memory type (0: none). */
+  maxContext?: number;
 };
 
 export type FoundPath = { path: string; kind: 'file' | 'folder' };
 
+export type Skill = { id: string; name: string; description: string; builtIn: boolean; enabled: boolean };
+export type SkillsStatus = { on: boolean; skills: Skill[] };
+export type ScanResult = { verdict: 'SAFE' | 'CAUTION' | 'DO_NOT_INSTALL'; score: number; severity: string; failed?: boolean; error?: string;
+  issues: { severity: string; category: string; pattern: string; file: string; line: number; finding: string }[] };
+export type McpServer = {
+  id: string; name: string; command: string; args: string[]; enabled: boolean;
+  state: 'off' | 'starting' | 'ready' | 'error'; error: string; tools: { name: string; description: string }[];
+};
+export type McpStatus = { on: boolean; servers: McpServer[] };
+/** A tool the model may ask for: `key` is its name for the model; `spec` its description in the chat API's format. */
+export type McpTool = { key: string; serverName: string; tool: string; spec: { type: 'function'; function: { name: string; description: string; parameters: unknown } } };
+/** One tool use inside a reply (a skill read or an MCP tool), shown under the reply. */
+export type ToolUse = {
+  id: string; kind: 'skill' | 'tool'; name: string; label: string; args: string;
+  status: 'asking' | 'running' | 'done' | 'denied' | 'error'; result?: string;
+};
+
 export type HubModel = { id: string; downloads: number; likes: number; license: string; updated: string; created: string; task: string; moe: boolean };
-export type HubRepo = HubModel & { gated: boolean; skipped: number; addons: number; versions: HubGroup[] };
+export type HubRepo = HubModel & { gated: boolean; skipped: number; addons: number; versions: HubGroup[]; tools?: ToolsRating };
 export type DiscoverResult = { repos: HubRepo[]; checked: number; found: number; more: boolean; token: string; at: number };
 export type DiscoverSort = 'downloads' | 'likes' | 'newest' | 'updated' | 'smallest' | 'largest' | 'fastest' | 'bestfit';
 export type DiscoverFilters = { fit: string; size: string; quant: string; license: string; family: string; task: string; type: string };
@@ -80,7 +124,7 @@ export type HardwareSpecs = {
 
 export type ChatSummary = { id: string; title: string; starred: boolean; createdAt: number; updatedAt: number; projectId: string | null };
 /** A text file sent with a message (pasted or dropped), or kept by a project. */
-export type Attachment = { name: string; text: string };
+export type Attachment = { name: string; text: string; /** A picture, as a data: URL (text is empty). */ image?: string };
 export type Project = { id: string; name: string; instructions: string; files: Attachment[]; createdAt: number; updatedAt: number };
 export type ProjectSummary = { id: string; name: string; files: number; updatedAt: number };
 export type DesktopStatus = { quickEntry: boolean; quickKey: string; closeToTray: boolean; startAtLogin: boolean; zoom: number };
@@ -89,13 +133,14 @@ export type SavedMessage = {
   status: 'done' | 'stopped' | 'error'; error?: string; thinkMs?: number; tokensPerSec?: number; tokens?: number;
   alts?: SavedMessage[][]; altIndex?: number; attachments?: Attachment[];
   model?: string; auto?: string; energyWh?: number;
-  notice?: 'files-off' | 'files-denied'; asked?: FoundPath[]; skipped?: string[];
+  notice?: 'files-off' | 'files-denied'; asked?: FoundPath[]; skipped?: string[]; tools?: ToolUse[];
 };
-export type SavedChat = ChatSummary & { model: string; messages: SavedMessage[]; settings?: Partial<import('./chat/sampling').ChatSettings> };
+export type SavedChat = ChatSummary & { model: string; messages: SavedMessage[]; settings?: Partial<import('./chat/sampling').ChatSettings>; pinnedSkills?: string[] };
 
 export type Preset = { id: string; name: string; settings: import('./chat/sampling').ChatSettings };
 
-export type ServerStatus = { running: boolean; port: number; error: string; requireKey: boolean; key: string; autoStart: boolean };
+export type ServerStatus = { running: boolean; port: number; error: string; requireKey: boolean; key: string; autoStart: boolean;
+  /** The port in use while running (another one when the chosen port was taken), and a note saying so. */ activePort?: number; notice?: string };
 export type ServerLogEntry = { time: number; method: string; path: string; status: number; ms: number };
 
 export type ChatStyle = { id: string; name: string; instructions: string };
@@ -138,6 +183,67 @@ declare global {
         allowed: (chatId: string) => Promise<boolean>;
         read: (paths: string[], chatId: string, answer: 'once' | 'always' | '') => Promise<{ files: Attachment[]; skipped: string[] }>;
         forget: (chatId: string) => Promise<boolean>;
+      };
+      /** Skills (the open Agent Skills format): on by default; nothing happens until a skill is added or turned on. */
+      skills: {
+        status: () => Promise<SkillsStatus>;
+        set: (patch: { on?: boolean; id?: string; enabled?: boolean }) => Promise<SkillsStatus>;
+        add: () => Promise<SkillsStatus & { added: string; scan?: ScanResult | null }>;
+        remove: (id: string) => Promise<SkillsStatus>;
+        load: (name: string) => Promise<{ ok: boolean; skill?: string; text: string }>;
+        readFile: (name: string, file: string) => Promise<{ ok: boolean; skill?: string; text: string }>;
+        system: () => Promise<string>;
+        /** Saves a skill skill-maker wrote (after the user allowed it): scanned first, like any added skill. */
+        saveNew: (skill: { name: string; files: { path: string; content: string }[] }) => Promise<SkillsStatus & { added: string; scan?: ScanResult | null }>;
+      };
+      /** Report a problem: shown in full first; copied or saved offline, or opened as a GitHub issue (Internet on). */
+      report: {
+        snapshot: () => Promise<string>;
+        compose: (opts: { what: string; expected?: string; chatId?: string | null; withChat?: boolean; withNames?: boolean }) => Promise<string>;
+        copy: (text: string) => Promise<{ ok: boolean }>;
+        save: (text: string, withShot: boolean, toFile?: string) => Promise<{ ok: boolean; file?: string; picture?: string }>;
+        github: (text: string, title: string, withShot: boolean) => Promise<{ ok: boolean; offline?: boolean; copied?: boolean; picture?: string; url?: string }>;
+      };
+      /** Several models at once: extra models kept loaded alongside the main one (choosing one swaps at once). */
+      slots: {
+        list: () => Promise<ExtraModel[]>;
+        load: (file: string) => Promise<ExtraModel & { main?: boolean }>;
+        unload: (file: string) => Promise<ExtraModel[]>;
+        onChange: (fn: (list: ExtraModel[]) => void) => () => void;
+      };
+      /** The LMZH Hub: shared presets and skills (hidden until it is available; off by default). */
+      hub: {
+        status: () => Promise<{ available: boolean; on: boolean; internet: boolean }>;
+        set: (on: boolean) => Promise<{ available: boolean; on: boolean; internet: boolean }>;
+        browse: () => Promise<HubItem[]>;
+        install: (id: string) => Promise<{ kind: 'preset' | 'skill'; added: string; scan?: ScanResult | null }>;
+        sharePreset: (id: string) => Promise<{ ok: boolean; file?: string }>;
+      };
+      /** Auto-unload of an idle model: off by default. */
+      idle: { get: () => Promise<{ on: boolean; minutes: number }>; set: (p: { on?: boolean; minutes?: number }) => Promise<{ on: boolean; minutes: number }>; touch: (start?: boolean) => Promise<boolean> };
+      /** "Allow spilling to RAM": off by default (models stay in graphics memory only). */
+      spill: { get: () => Promise<boolean>; set: (on: boolean) => Promise<boolean> };
+      /** Which llama.cpp engine runs the models (Automatic picks by hardware); AMD and Intel Arc engines download on request. */
+      engines: {
+        status: () => Promise<EnginesStatus>;
+        set: (choice: 'auto' | EngineId) => Promise<EnginesStatus>;
+        download: (id: EngineId) => Promise<EnginesStatus>;
+        cancel: () => Promise<boolean>;
+        remove: (id: EngineId) => Promise<EnginesStatus>;
+        onProgress: (fn: (job: EngineJob | null) => void) => () => void;
+      };
+      /** NVIDIA skill scanner (SkillSpector), on by default: turning it off asks first. */
+      scanner: { status: () => Promise<{ on: boolean; installed: boolean }>; set: (on: boolean) => Promise<{ on: boolean; installed: boolean }> };
+      /** Tools from MCP servers on this PC: on by default; nothing runs until a server is added, and each use is asked first. */
+      mcp: {
+        status: () => Promise<McpStatus>;
+        add: (srv: { name: string; command: string; args: string }) => Promise<McpStatus>;
+        remove: (id: string) => Promise<McpStatus>;
+        set: (patch: { on?: boolean; id?: string; enabled?: boolean }) => Promise<McpStatus>;
+        tools: () => Promise<McpTool[]>;
+        allowed: (chatId: string, key: string) => Promise<boolean>;
+        call: (chatId: string, key: string, args: unknown, answer: 'once' | 'always' | '') => Promise<{ ok: boolean; text: string }>;
+        onChange: (fn: (st: McpStatus) => void) => () => void;
       };
       /** Discover AI models on Hugging Face: only while Internet access is on. */
       discover: {
@@ -186,6 +292,8 @@ declare global {
       };
       desktop: { status: () => Promise<DesktopStatus>; set: (patch: Partial<DesktopStatus>) => Promise<DesktopStatus> };
       exportData: (toFile?: string) => Promise<{ saved: boolean; file?: string; chats?: number; projects?: number }>;
+      /** One chat as Markdown or text, saved where the user chooses. */
+      exportChat: (id: string, format: 'md' | 'txt', toFile?: string) => Promise<{ saved: boolean; file?: string; error?: string }>;
       onQuickEntry: (fn: () => void) => () => void;
       colibri: {
         info: () => Promise<ColibriInfo>;
@@ -205,8 +313,8 @@ declare global {
       chats: {
         list: () => Promise<ChatSummary[]>;
         get: (id: string) => Promise<SavedChat | null>;
-        save: (chat: { id?: string; title: string; model: string; messages: SavedMessage[]; settings?: import('./chat/sampling').ChatSettings; projectId?: string | null }) => Promise<ChatSummary>;
-        update: (id: string, patch: { title?: string; starred?: boolean; settings?: import('./chat/sampling').ChatSettings }) => Promise<ChatSummary | null>;
+        save: (chat: { id?: string; title: string; model: string; messages: SavedMessage[]; settings?: import('./chat/sampling').ChatSettings; projectId?: string | null; pinnedSkills?: string[] }) => Promise<ChatSummary>;
+        update: (id: string, patch: { title?: string; starred?: boolean; settings?: import('./chat/sampling').ChatSettings; pinnedSkills?: string[] }) => Promise<ChatSummary | null>;
         remove: (id: string) => Promise<boolean>;
         restore: (id: string) => Promise<boolean>;
         search: (q: string) => Promise<string[]>;

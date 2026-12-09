@@ -12,6 +12,9 @@ export function currentActivity(engine: EngineState, chat: ChatApi): Activity | 
   if (chat.stopping) return { key: 'stopping', label: 'Stopping', stop: 'reply' };
   if (last?.role === 'assistant' && last.status === 'streaming') {
     if (last.permission) return { key: `ask-${last.id}`, label: 'Waiting for your OK to read files', stop: 'reply' };
+    const tool = last.tools?.find((t) => t.status === 'asking' || t.status === 'running');
+    if (tool?.status === 'asking') return { key: `tool-ask-${tool.id}`, label: 'Waiting for your OK to use a tool', stop: 'reply' };
+    if (tool) return { key: `tool-${tool.id}`, label: tool.kind === 'skill' ? 'Reading a skill' : `Using ${tool.label}`, stop: 'reply' };
     if (last.switching) return { key: `switch-${last.switching}`, label: last.switching.replace(/…$/, ''), stop: 'reply' };
     if (engine.status === 'loading') return { key: `load-${engine.model}`, label: `Loading ${engine.model}`, stop: 'reply' };
     if (!last.content && !last.reasoning) return { key: `read-${last.id}`, label: 'Reading your message', stop: 'reply' };

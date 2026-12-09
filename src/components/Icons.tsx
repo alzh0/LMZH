@@ -29,6 +29,12 @@ export const IconCheck = () => <svg {...base} width={16} height={16}><path d="m5
 export const IconRetry = () => <svg {...base} width={16} height={16}><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" /><path d="M4.5 4.5v4h4" /></svg>;
 export const IconEdit = () => <svg {...base} width={16} height={16}><path d="M4.5 19.5h3.8L18.6 9.2a2.2 2.2 0 0 0-3.1-3.1L5.2 16.4z" /><path d="m14 7.6 2.4 2.4" /></svg>;
 export const IconArrowDown = () => <svg {...base} width={16} height={16}><path d="M12 5v14M5.5 12.5 12 19l6.5-6.5" /></svg>;
+/** Help: a speech bubble with a question mark. */
+export const IconHelp = () => <svg {...base}><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H11l-4 3v-3H5A1.5 1.5 0 0 1 3.5 16V7A1.5 1.5 0 0 1 5 5.5z" /><path d="M10.2 9.6a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.3M12 14.8h.01" /></svg>;
+/** Branch: a path that splits in two. */
+export const IconBranch = () => <svg {...base} width={16} height={16}><circle cx="7" cy="5.5" r="2" /><circle cx="7" cy="18.5" r="2" /><circle cx="17" cy="8.5" r="2" /><path d="M7 7.5v9M17 10.5c0 3.5-4 3.5-8.6 6.4" /></svg>;
+/** Pin: keeps a skill on for the whole chat. */
+export const IconPin = () => <svg {...base} width={14} height={14}><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3z" /><path d="M12 14v6" /></svg>;
 export const IconX = () => <svg {...base}><path d="M6 6l12 12M18 6 6 18" /></svg>;
 /** Settings icons, LMZH's own: you in a rounded badge, a half-dark circle, "A" with lines, an app window, a shield with a keyhole. */
 export const IconUser = () => <svg {...base}><rect x="3.5" y="3.5" width="17" height="17" rx="5" /><circle cx="12" cy="10" r="2.8" /><path d="M7.6 17.3c.9-2 2.5-3 4.4-3s3.5 1 4.4 3" /></svg>;

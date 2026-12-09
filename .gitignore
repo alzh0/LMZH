@@ -12,3 +12,9 @@ data/
 release/
 build-info.json
 /build/icon.ico
+/bin/skillspector/
+/bin/llama-cpu/
+/bin/llama-vulkan/
+/bin/llama-*/
+/bin-arm64/
+/build/icon.png

@@ -1,4 +1,5 @@
-// Builds the LMZH installer: release/LMZH-Setup-<version>.exe.
+// Builds the LMZH installer: release/LMZH-Setup-<version>.exe. With --arm64: the Windows on ARM
+// installer (beta, engines from bin-arm64). With --linux (run on Linux): an AppImage (beta).
 // 1. build/icon.ico from the app's own drawing (scripts/make-ico.cjs)
 // 2. build-info.json: the project folder (none with --public), so the installed app finds the project's models folder
 //    and copies the project's chats and settings on its first start
@@ -25,7 +26,10 @@ function run(label, args, limitMs) {
   if (r.status !== 0) { console.error(`${label} failed (exit ${r.status}${r.error ? `, ${r.error.message}` : ''})`); process.exit(1); }
 }
 
-run('icon', [path.join(root, 'scripts', 'make-ico.cjs'), path.join(root, 'build', 'icon.ico')], 60000);
+const linux = process.argv.includes('--linux');
+const arm = process.argv.includes('--arm64');
+if (arm) env.LMZH_ARCH = 'arm64';
+run('icon', [path.join(root, 'scripts', 'make-ico.cjs'), path.join(root, 'build', linux ? 'icon.png' : 'icon.ico')], 60000);
 // `--public` (npm run installer:public): an installer to hand out. It records no project folder, so it
 // carries no path from this PC; the installed app then reads the folders the user adds.
 const projectFolder = process.argv.includes('--public') ? '' : root;
@@ -33,6 +37,6 @@ fs.writeFileSync(path.join(root, 'build-info.json'), `${JSON.stringify({ project
 console.log(`build-info.json: projectFolder = ${projectFolder || '(none: public build)'}`);
 run('notices', [path.join(root, 'scripts', 'notices.cjs')], 60000);
 run('window files', [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], 180000);
-run('installer', [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), '--win', '--x64',
+run('installer', [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), ...(linux ? ['--linux', '--x64'] : ['--win', arm ? '--arm64' : '--x64']),
   '--config', path.join(root, 'electron-builder.config.cjs')], 20 * 60000);
 console.log('\nDone: release/');

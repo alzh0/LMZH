@@ -96,7 +96,7 @@ async function query(opts = {}) {
   const passing = /slow down|429|Internet access|fetch|network|net::|ECONN|ENOTFOUND|ETIMEDOUT|answered 5\d\d/i;
   if (page.length && !readNow && firstError && passing.test(String(firstError.message || firstError))) { s.next -= page.length; throw firstError; }
   const repos = s.read.map(({ r, info }) => ({
-    ...r, license: info.license || r.license, gated: info.gated, moe: info.moe || r.moe, skipped: info.skipped,
+    ...r, license: info.license || r.license, gated: info.gated, moe: info.moe || r.moe, skipped: info.skipped, tools: info.tools,
     addons: info.groups.filter((g) => g.kind === 'addon').length,
     versions: info.groups.filter((g) => g.kind === 'model'),
   }));
@@ -144,19 +144,30 @@ async function files(id) {
     g.size += s.size || s.lfs?.size || 0;
     groups.set(key, g);
   }
-  const info = moeInfo(id, m.cardData?.base_model || '');
+  const moe = moeInfo(id, m.cardData?.base_model || '');
+  // Hugging Face gives the size and trained context but not the attention layout, so the
+  // conversation memory per token is estimated from the size (about 52 KB × √billions at 16-bit,
+  // close for current models: 147 KB for an 8B, 330-440 KB for a 70B).
+  const billions = (m.gguf?.total || 0) / 1e9;
+  const perToken = billions > 0 ? 52000 * Math.sqrt(billions) : 0;
+  const info = perToken
+    ? { ...(moe || {}), layers: 1, kvHeads: 1, keyLength: perToken / 4, valueLength: perToken / 4, trainedContext: Number(m.gguf?.context_length) || 0, estimatedKv: true }
+    : moe;
   const cardMB = hw.gpu?.totalMB || 0;
   const bigLimit = (cardMB + hw.ram.totalMB) * 1048576 - 8 * 1024 ** 3; // card + memory, minus room for Windows
   const out = [...groups.values()].map((g) => {
     g.files.sort((a, b) => a.name.localeCompare(b.name));
     if (g.kind === 'addon') return g;
-    const fit = willfit.estimate(g.size, info, { context: 16384, kvCache: 'f16' }, hw, freeMB);
-    const colibri = !!info && g.size > bigLimit; // a giant mixture of experts: Colibri can still run it
-    return { ...g, fit, colibri, moe: !!info };
+    const fit = willfit.estimate(g.size, info, { context: 16384, kvCache: 'f16' }, hw, freeMB, 0, 1, settings.get().spill === true);
+    const colibri = !!moe && g.size > bigLimit; // a giant mixture of experts: Colibri can still run it
+    return { ...g, fit, colibri, moe: !!moe };
   }).sort((a, b) => (a.kind === b.kind ? a.size - b.size : a.kind === 'model' ? -1 : 1));
   return {
     id: m.id, license: licenseOf(m.tags, m.cardData), gated: !!m.gated, downloads: m.downloads || 0,
-    params: m.gguf?.total || 0, arch: m.gguf?.architecture || '', moe: !!info, skipped, groups: out,
+    params: m.gguf?.total || 0, arch: m.gguf?.architecture || '', moe: !!moe, skipped, groups: out,
+    // Skills and tools: from the chat template Hugging Face reads from the files, and the size.
+    tools: require('./toolfit.cjs').rate(typeof m.gguf?.chat_template === 'string' ? m.gguf.chat_template : null,
+      m.gguf?.total ? `${(m.gguf.total / 1e9).toFixed(1)}B` : '', 0, m.id),
   };
 }
 

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DiscoverFilters, DiscoverResult, DiscoverSort, DownloadJob, HubGroup, HubRepo } from '../lmzh';
 import { useInternet } from '../useInternet';
-import { FitBadge } from '../models/FitBadge';
+import { FitBadge, MaxContextChip, ToolsBadge } from '../models/FitBadge';
 import { gb } from '../models/vram';
 import { Select } from '../components/Select';
 import { IconSearch } from '../components/Icons';
@@ -74,7 +74,7 @@ function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string;
     try { await window.lmzh.discover.download(repo, g, folder); } catch (e) { setErr(cleanErr(e)); }
     setStarting(false);
   };
-  const tooBig = g.fit?.level === 'no' && !g.colibri;
+  const tooBig = g.fit?.level === 'no' && !g.fit?.needsSpill && !g.colibri; // needing RAM is allowed: the switch can be turned on later
   return (
     <div className="hub-group">
       <div className="hub-group-main">
@@ -86,6 +86,7 @@ function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string;
           {g.colibri
             ? <span className="chip colibri-chip" data-tip="Too big for your card and memory together, but a mixture of experts: the Colibri page can run it, slowly.">For Colibri</span>
             : <FitBadge fit={g.fit} />}
+          {!g.colibri && <MaxContextChip fit={g.fit} estimate />}
         </div>
         <button className="btn" disabled={gated || busy || starting || !folder || tooBig} onClick={start}
           title={tooBig ? 'Too big for this PC' : 'Download into your model folder'}>Download</button>
@@ -104,6 +105,7 @@ function RepoCard({ r, folder, jobs }: { r: HubRepo; folder: string; jobs: Downl
       <div className="hub-head">
         <span className="title">{r.id}</span>
         {r.moe && <span className="chip">MoE</span>}
+        <ToolsBadge t={r.tools} />
       </div>
       <div className="row-sub hub-meta">
         {count(r.downloads)} downloads · {count(r.likes)} likes · license: {r.license}

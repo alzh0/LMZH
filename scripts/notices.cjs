@@ -41,14 +41,44 @@ const parts = [
   ['DM Sans (the reading font, bundled in the app)', 'DMSans-OFL.txt'],
   ['Qwen3.5 0.8B (the built-in helper AI model, GGUF by Unsloth), Copyright Alibaba Cloud (Qwen team)', 'qwen3.5-0.8b-LICENSE.txt'],
   ['Inter (the interface font, bundled in the app)', 'Inter-OFL.txt'],
+  ['NVIDIA SkillSpector 2.13.8 (the skill and tool scanner), Copyright NVIDIA Corporation, from github.com/NVIDIA/skillspector', 'nvidia-skillspector-LICENSE.txt'],
+  ['Python 3.13 (the runtime that runs the skill scanner), Copyright Python Software Foundation', 'python-3.13-LICENSE.txt'],
+  ['Linux build only: Python 3.13 standalone build and the OpenMP runtime', 'python-standalone-linux-NOTICE.txt'],
+  ['Linux build only: Python 3.13 (standalone build), Copyright Python Software Foundation', 'python-3.13-linux-LICENSE.txt'],
+  ['Linux build only: GCC runtime library libgomp (OpenMP), Copyright Free Software Foundation', 'gcc-runtime-libgomp-copyright.txt'],
+  ['Linux build only: English (US) spelling dictionary, from SCOWL by Kevin Atkinson and others, as packaged by the Chromium project', 'hunspell-en_US-README.txt'],
 ];
 for (const [title, file] of parts) {
   out.push(line, title, line, fs.readFileSync(path.join(root, 'licenses', file), 'utf8').trim(), '');
 }
+// The Python libraries the skill scanner uses (bin/skillspector/lib), each with its own license text.
+const pyLib = path.join(root, 'bin', 'skillspector', 'lib');
+let pyCount = 0;
+if (fs.existsSync(pyLib)) {
+  for (const d of fs.readdirSync(pyLib).filter((x) => x.endsWith('.dist-info')).sort()) {
+    const dir = path.join(pyLib, d);
+    const meta = fs.readFileSync(path.join(dir, 'METADATA'), 'utf8');
+    const field = (k) => (meta.match(new RegExp(`^${k}: (.+)$`, 'm')) || [])[1] || '';
+    if (field('Name').toLowerCase() === 'skillspector') continue; // listed above
+    const lic = field('License-Expression') || field('License').slice(0, 80) || (meta.match(/Classifier: License :: .* :: (.+)$/m) || [])[1] || 'see below';
+    const texts = [];
+    const look = (p) => { for (const f of fs.existsSync(p) ? fs.readdirSync(p) : []) { const fp = path.join(p, f); if (fs.statSync(fp).isDirectory()) look(fp); else if (/^(licen[cs]e|copying|notice|authors)/i.test(f)) texts.push(fs.readFileSync(fp, 'utf8').trim()); } };
+    look(path.join(dir, 'licenses'));
+    for (const f of fs.readdirSync(dir)) if (/^(licen[cs]e|copying|notice)/i.test(f) && fs.statSync(path.join(dir, f)).isFile()) texts.push(fs.readFileSync(path.join(dir, f), 'utf8').trim());
+    out.push(line, `${field('Name')} ${field('Version')} (${lic}), used by the skill scanner`, line, ...(texts.length ? texts : [`License: ${lic}`]), '');
+    pyCount++;
+  }
+}
+out.push(line, 'Engines downloaded on request', line,
+  'The AMD (ROCm) and Intel Arc (SYCL) engines, and the NVIDIA (CUDA) engine on Linux, are not part of',
+  'LMZH. When you choose to download one, LMZH fetches the official build from the llama.cpp project\'s',
+  'GitHub release (https://github.com/ggml-org/llama.cpp/releases) and checks its checksum. Each comes',
+  'with its own license files: llama.cpp under the MIT license, and the runtime libraries of AMD ROCm,',
+  'Intel oneAPI or NVIDIA CUDA under their makers\' licenses, which you accept by downloading them.', '');
 out.push(line, 'Electron and Chromium', line,
   'Electron (MIT) and Chromium ship their own license files next to LMZH.exe in the installed app:',
   'LICENSE.electron.txt and LICENSES.chromium.html (Chromium\'s parts include FFmpeg under LGPL-2.1,',
   'as the separate file ffmpeg.dll).', '');
 
 fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.txt'), out.join('\n'));
-console.log(`THIRD_PARTY_NOTICES.txt: ${shipped.length} npm packages + ${parts.length} other parts`);
+console.log(`THIRD_PARTY_NOTICES.txt: ${shipped.length} npm packages + ${parts.length} other parts + ${pyCount} Python libraries`);

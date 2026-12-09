@@ -1,14 +1,16 @@
 import { useState, type ReactNode } from 'react';
-import { IconBird, IconCompass, IconChevron, IconCube, IconCompose, IconFolder, IconGear, IconPanel, IconSearch, IconServer, LogoMark } from './Icons';
+import { IconBird, IconCompass, IconChevron, IconCube, IconCompose, IconFolder, IconGear, IconPanel, IconSearch, IconServer, IconSliders, LogoMark } from './Icons';
 import { ChatItem } from './ChatItem';
 import type { ChatListApi } from '../chat/useChatList';
 import type { ChatSummary } from '../lmzh';
 import { useInternet } from '../useInternet';
+import { NetInfo } from './NetInfo';
 
-export type Screen = 'chat' | 'projects' | 'models' | 'discover' | 'colibri' | 'server';
+export type Screen = 'chat' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
 
 type Props = {
   screen: Screen;
+  onPrivacy: () => void; // opens Settings at Privacy (the Internet access setting)
   onScreen: (s: Screen) => void;
   collapsed: boolean;
   onToggle: () => void;
@@ -79,6 +81,7 @@ export function Sidebar(p: Props) {
         {nav('projects', 'Projects', <IconFolder />)}
         {nav('models', 'Models', <IconCube />)}
         {nav('discover', 'Discover', <IconCompass />)}
+        {nav('skills', 'Skills', <IconSliders />)}
         {nav('colibri', 'Colibri', <IconBird />)}
         {nav('server', 'Local server', <IconServer />)}
 
@@ -93,15 +96,16 @@ export function Sidebar(p: Props) {
         )}
       </div>
 
-      <div className="side-foot">
+      <div className={`side-foot ${p.settingsOpen ? 'active' : ''}`}>
         <button className={`side-item profile ${p.settingsOpen ? 'active' : ''}`} onClick={p.onSettings} title="Settings">
           <span className="avatar" aria-hidden="true">{(who[0] || 'Y').toUpperCase()}</span>
           <span className="profile-name">{who || 'You'}</span>
           {net.on
-            ? <span className="offline-badge online" title="Internet access is on (Settings)">Online</span>
-            : <span className="offline-badge" title="Outside connections are blocked">Offline</span>}
-          <span className="gear" aria-hidden="true"><IconGear /></span>
+            ? <span className="offline-badge online">Online</span>
+            : <span className="offline-badge">Offline</span>}
         </button>
+        {!collapsed && <NetInfo on={net.on} onOpen={p.onPrivacy} />}
+        {!collapsed && <button className="icon-btn gear-btn" onClick={p.onSettings} aria-label="Settings" data-tip="Settings"><IconGear /></button>}
       </div>
 
       {list.deleted && (

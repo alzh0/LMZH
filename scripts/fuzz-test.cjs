@@ -74,6 +74,27 @@ async function run() {
   if (settings.get().filesReading?.chats?.length) bad('grants survived turning file reading off');
   c.files = true;
 
+  // 3b. Skills and tools: a skill file outside its folder is refused; odd tool servers are refused or fail cleanly.
+  const skills = require('../electron/skills.cjs');
+  const mcp = require('../electron/mcp.cjs');
+  skills.set({ id: 'lmzh:plain-explainer', enabled: true });
+  for (const f of ['../../../Windows/win.ini', win('../meeting-notes/SKILL.md'), 'C:/Windows/win.ini', '', '\u0000']) {
+    const r = skills.readFile('plain-explainer', f);
+    if (r.ok) bad(`a skill read a file outside its folder: ${f}`);
+  }
+  if (skills.load('no-such-skill').ok) bad('an unknown skill loaded');
+  if (!skills.load('plain-explainer').ok) bad('an example skill did not load once turned on');
+  require('../electron/scanner.cjs').setAnswerForTest(() => 1);
+  for (const srv of [{ name: 'x', command: 'lmzh-no-such-program', args: '"a" & calc' }, { name: 'x', command: 'lmzh-no-such-program', args: 'a"b %PATH%' }, { name: 'x', command: 'cmd.exe & calc', args: '' }, { name: '', command: 'x' }, { name: 'x', command: 'x\ny' }]) {
+    try { await mcp.add(srv); } catch { /* refused */ }
+  }
+  await new Promise((r) => setTimeout(r, 3000));
+  for (const s of mcp.status().servers) if (s.state === 'ready') bad(`an odd tool server started: ${s.command}`);
+  for (const s of mcp.status().servers) mcp.remove(s.id);
+  const ran = await mcp.call('abcdefgh', 'Test__echo', { text: 'x' }, '').catch(() => null); // refused, or "no such tool"
+  if (ran && ran.ok) bad('a tool ran without an answer');
+  c.skillsTools = true;
+
   // 4. The Local server: key, Origin, Host and odd requests.
   await apiServer.configure({ port: 0 + 45678 });
   const st = await apiServer.start();

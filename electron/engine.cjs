@@ -1,6 +1,8 @@
-// The engine: one llama-server child process on this PC only (127.0.0.1), with a private
-// key made fresh each start. Offline rule: it gets no flag that can reach the internet (no -hf,
-// no model URLs, its own web UI and MCP proxy off). One model is loaded at a time.
+// The engine: a llama-server child process on this PC only (127.0.0.1), with a private key made
+// fresh each start. Offline rule: it gets no flag that can reach the internet (no -hf, no model
+// URLs, its own web UI and MCP proxy off). Each loaded model has its own engine (createEngine);
+// this module is the main one, the model chats use. Extra models kept loaded alongside live in
+// slots.cjs and can take the main place at once (swap).
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -9,68 +11,17 @@ const os = require('node:os');
 const path = require('node:path');
 const fit = require('./fit.cjs');
 
-const SERVER = path.join(require('./paths.cjs').binDir(), 'llama', 'llama-server.exe');
+const engines = require('./engines.cjs');
 const LOAD_LIMIT_MS = 300000;
 const STOP_LIMIT_MS = 8000;
 
-let child = null;
-let logFile = '';
-let loadToken = 0;
-const IDLE = { status: 'idle', phase: '', model: '', file: '', gpuLayers: 0, context: 0, port: 0, key: '', error: '', plan: null, risk: null, load: null };
 const RAM_MARGIN_MB = 2048; // system memory kept free so Windows and other programs stay responsive
-let state = { ...IDLE };
-const listeners = new Set();
-
-function set(patch) {
-  state = { ...state, ...patch };
-  for (const fn of listeners) fn(state);
-}
 
 function freePort() {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
     s.on('error', reject);
-  });
-}
-
-/** The engine's own words for why it failed, from the end of its log. */
-function reasonFromLog() {
-  try {
-    const lines = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).slice(-60);
-    const bad = lines.filter((l) => /out of memory|failed|error|unable|cannot/i.test(l)).slice(-2);
-    const text = bad.map((l) => l.replace(/^[\d.]+\s+\w\s+/, '').trim()).join(' / ');
-    if (/out of memory|cudaMalloc/i.test(text)) return 'Not enough graphics memory. Try fewer GPU layers or a shorter context.';
-    if (/unknown model architecture|unknown architecture/i.test(text)) return 'This llama.cpp build does not know this kind of model yet, so it cannot load it.';
-    if (/failed to read magic|invalid magic|not a gguf|failed to load model|error loading model/i.test(text)) return 'This file could not be opened as a model. It may be incomplete (still downloading) or damaged.';
-    return text ? `The engine said: ${text.slice(0, 300)}` : '';
-  } catch { return ''; }
-}
-
-async function waitHealthy(port, key, token, deadline) {
-  while (Date.now() < deadline) {
-    if (token !== loadToken) throw new Error('cancelled');
-    if (!child) throw new Error(reasonFromLog() || 'The engine stopped while loading. See logs/engine.log.');
-    try {
-      const r = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${key}` } });
-      if (r.ok) return;
-    } catch { /* not listening yet */ }
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  throw new Error('The model did not finish loading within 5 minutes.');
-}
-
-/** Stops the engine and waits until it has really exited (its memory is free again). */
-function unload() {
-  loadToken++;
-  const c = child;
-  child = null;
-  set({ ...IDLE });
-  if (!c) return Promise.resolve();
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, STOP_LIMIT_MS);
-    c.once('exit', () => { clearTimeout(t); resolve(); });
-    c.kill();
   });
 }
 
@@ -82,114 +33,251 @@ function memoryArgs(model, plan) {
   return [...a, ...fit.memoryFlags(model), '--fit', 'off'];
 }
 
-/**
- * System memory free for a model, in MB: what is free now plus what the loaded model holds,
- * since loading another model unloads it first (so the running model is not judged too big).
- */
-function freeForModelsMB() {
-  const own = state.status === 'ready' && state.plan ? state.plan.hostMB || 0 : 0;
-  return Math.round(os.freemem() / 1048576) + own;
-}
-
 /** Would this need more system memory than is free? Then the PC could freeze or crawl. */
 function ramRisk(hostMB, freeMB = Math.round(os.freemem() / 1048576)) {
   return hostMB > freeMB - RAM_MARGIN_MB ? { needMB: hostMB, freeMB } : null;
 }
 
-/**
- * Loads `model` = { name, file, mode, gpuLayers, cpuMoe, context, kvCache, flashAttn },
- * replacing any loaded model. In 'auto' mode llama.cpp's planner picks the split first.
- * If the model would need more system memory than is free, it stops with status 'risky'
- * (nothing started) unless `force` is set.
- */
-async function load(logDir, model, force = false) {
-  await unload();
-  const token = ++loadToken;
-  if (!fs.existsSync(SERVER)) { set({ status: 'error', error: 'The llama.cpp engine is missing (bin/llama).' }); return state; }
-  if (!fs.existsSync(model.file)) { set({ status: 'error', model: model.name, error: `Model file not found: ${model.file}` }); return state; }
-
-  set({ status: 'loading', phase: 'planning', model: model.name, file: model.file, gpuLayers: model.gpuLayers,
-    context: model.context, error: '', plan: null, risk: null, load: model });
-  let plan = null;
-  if (model.mode !== 'manual') {
-    try { plan = await fit.plan(logDir, model); } catch (e) {
-      if (token === loadToken) set({ status: 'error', phase: '', error: e.message });
-      return state;
-    }
-    if (token !== loadToken) return state;
-  }
-  const hostMB = plan ? plan.hostMB : 0;
-  const risk = ramRisk(hostMB);
-  if (risk && !force) { set({ status: 'risky', phase: '', plan, risk }); return state; }
-
-  const port = await freePort();
-  const key = crypto.randomBytes(24).toString('hex');
-  set({ phase: 'loading', port, key, plan, risk,
-    gpuLayers: plan ? plan.gpuLayers : model.gpuLayers });
-  fs.mkdirSync(logDir, { recursive: true });
-  logFile = path.join(logDir, 'engine.log');
-  const log = fs.openSync(logFile, 'w');
-
-  const c = spawn(SERVER, [
-    '-m', model.file, '--host', '127.0.0.1', '--port', String(port), '--api-key', key,
-    ...memoryArgs(model, plan), '--parallel', '1',
-    '--no-ui', '--no-ui-mcp-proxy',
-  ], { windowsHide: true, stdio: ['ignore', log, log] });
-  child = c;
-  c.on('exit', (code) => {
-    fs.closeSync(log);
-    if (child !== c) return; // unloaded on purpose
-    child = null;
-    if (state.status === 'ready') set({ status: 'error', error: reasonFromLog() || `The engine stopped (code ${code}).` });
-  });
-
-  try {
-    await waitHealthy(port, key, token, Date.now() + LOAD_LIMIT_MS);
-    if (token === loadToken) set({ status: 'ready', phase: '' });
-  } catch (e) {
-    if (token !== loadToken) return state; // another load or an unload took over
-    const msg = e.message;
-    await unload();
-    set({ status: 'error', model: model.name, file: model.file, error: msg });
-  }
-  return state;
+/** True when a memory plan puts part of the model in system memory. */
+function spills(plan, layers) {
+  if (plan.splitLayers > 0) return true;
+  return plan.gpuLayers >= 0 && layers > 0 && plan.gpuLayers < layers;
 }
 
-/**
- * After a reply was stopped: makes sure the engine really stopped writing. It asks the engine
- * (its /slots list) for up to 3 seconds; if a slot is still busy, the engine is restarted with
- * the same model and settings, which ends the work for certain.
- */
-async function ensureStopped(logDir, limitMs = 3000, wrote = true, othersBusy = () => false) {
-  if (state.status !== 'ready' || !child) return { stopped: true };
-  const end = Date.now() + limitMs;
-  let first = null; // the task ids busy at the first look: the stopped reply is one of them
-  while (Date.now() < end) {
+/** One engine: its own process, port, key, state and listeners. */
+function createEngine(logName = 'engine.log') {
+  let child = null;
+  let logFile = '';
+  let loadToken = 0;
+  const IDLE = { status: 'idle', phase: '', model: '', file: '', gpuLayers: 0, context: 0, port: 0, key: '', error: '', plan: null, risk: null, load: null, needsSpill: false, contextLowered: 0, idleUnloaded: null, vision: false };
+  let state = { ...IDLE };
+  const listeners = new Set();
+
+  function set(patch) {
+    state = { ...state, ...patch };
+    for (const fn of listeners) fn(state);
+  }
+
+
+  /** The engine's own words for why it failed, from the end of its log. */
+  function reasonFromLog() {
     try {
-      const r = await fetch(`http://127.0.0.1:${state.port}/slots`, { headers: { Authorization: `Bearer ${state.key}` } });
-      if (!r.ok) return { stopped: true, checked: false };
-      const busy = (await r.json()).filter((s) => s.is_processing).map((s) => s.id_task);
-      if (first === null) first = busy;
-      // Done when none of those tasks runs any more (a newer task is another request, not ours).
-      if (!busy.some((t) => first.includes(t))) return { stopped: true, checked: true };
-    } catch { return { stopped: true, checked: false }; }
-    await new Promise((res) => setTimeout(res, 250));
+      const lines = fs.readFileSync(logFile, 'utf8').trim().split(/\r?\n/).slice(-60);
+      const bad = lines.filter((l) => /out of memory|failed|error|unable|cannot/i.test(l)).slice(-2);
+      const text = bad.map((l) => l.replace(/^[\d.]+\s+\w\s+/, '').trim()).join(' / ');
+      if (/out of memory|cudaMalloc/i.test(text)) return 'Not enough graphics memory. Try fewer GPU layers or a shorter context.';
+      if (/unknown model architecture|unknown architecture/i.test(text)) return 'This llama.cpp build does not know this kind of model yet, so it cannot load it.';
+      if (/failed to read magic|invalid magic|not a gguf|failed to load model|error loading model/i.test(text)) return 'This file could not be opened as a model. It may be incomplete (still downloading) or damaged.';
+      return text ? `The engine said: ${text.slice(0, 300)}` : '';
+    } catch { return ''; }
   }
-  // The stopped reply had not written anything yet while another program is using the Local server:
-  // the busy task may be that program's (it may have been ahead in the queue). Never cut it off.
-  if (!wrote && othersBusy()) return { stopped: true, checked: true, shared: true };
-  // Restarted with the same model and settings. It was running a moment ago, so it is loaded again
-  // as it was (no new memory check while Windows is still taking back the old process's memory).
-  const again = { name: state.model, file: state.file, ...state.load };
-  await load(logDir, again, true);
-  return { stopped: true, restarted: true };
+
+  async function waitHealthy(port, key, token, deadline) {
+    while (Date.now() < deadline) {
+      if (token !== loadToken) throw new Error('cancelled');
+      if (!child) throw new Error(reasonFromLog() || 'The engine stopped while loading. See logs/engine.log.');
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${key}` } });
+        if (r.ok) return;
+      } catch { /* not listening yet */ }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    throw new Error('The model did not finish loading within 5 minutes.');
+  }
+
+  /** Stops the engine and waits until it has really exited (its memory is free again). */
+  function unload() {
+    loadToken++;
+    const c = child;
+    child = null;
+    set({ ...IDLE });
+    if (!c) return Promise.resolve();
+    return new Promise((resolve) => {
+      const t = setTimeout(resolve, STOP_LIMIT_MS);
+      c.once('exit', () => { clearTimeout(t); resolve(); });
+      c.kill();
+    });
+  }
+
+
+  /**
+   * System memory free for a model, in MB: what is free now plus what the loaded model holds,
+   * since loading another model unloads it first (so the running model is not judged too big).
+   */
+  function freeForModelsMB() {
+    const own = state.status === 'ready' && state.plan ? state.plan.hostMB || 0 : 0;
+    return Math.round(os.freemem() / 1048576) + own;
+  }
+
+
+
+  /**
+   * Loads `model` = { name, file, mode, gpuLayers, cpuMoe, context, kvCache, flashAttn },
+   * replacing any loaded model. In 'auto' mode llama.cpp's planner picks the split first.
+   * If the model would need more system memory than is free, it stops with status 'risky'
+   * (nothing started) unless `force` is set.
+   */
+  async function load(logDir, model, force = false) {
+    await unload();
+    const token = ++loadToken;
+    await engines.refresh();
+    const SERVER = engines.server();
+    if (!fs.existsSync(SERVER)) { set({ status: 'error', error: 'The llama.cpp engine is missing.' }); return state; }
+    if (!fs.existsSync(model.file)) { set({ status: 'error', model: model.name, error: `Model file not found: ${model.file}` }); return state; }
+
+    set({ status: 'loading', phase: 'planning', model: model.name, file: model.file, gpuLayers: model.gpuLayers,
+      context: model.context, error: '', plan: null, risk: null, load: model, needsSpill: false, contextLowered: 0,
+      vision: !!(model.mmproj && fs.existsSync(model.mmproj)) });
+    let plan = null;
+    if (model.mode !== 'manual') {
+      try { plan = await fit.plan(logDir, model); } catch (e) {
+        if (token === loadToken) set({ status: 'error', phase: '', error: e.message });
+        return state;
+      }
+      if (token !== loadToken) return state;
+    }
+    // "Allow spilling to RAM" off (the default): nothing goes to system memory. A model that would
+    // spill is planned again with shorter contexts; if even the shortest spills, it is not loaded.
+    // (Manual mode keeps the user's own split; the processor-only engine uses system memory by design.)
+    if (plan && model.spill === false && engines.using() !== 'cpu' && spills(plan, model.layers)) {
+      let ctx = model.context;
+      let fitted = null;
+      while (ctx > 2048 && !fitted) {
+        ctx = Math.max(2048, Math.floor(ctx / 2));
+        let next = null;
+        try { next = await fit.plan(logDir, { ...model, context: ctx }); } catch { break; }
+        if (token !== loadToken) return state;
+        if (!spills(next, model.layers)) fitted = next;
+      }
+      if (!fitted) {
+        set({ status: 'error', phase: '', needsSpill: true, plan,
+          error: 'This model does not fit in graphics memory. Turn on "Allow spilling to RAM" to run it partly from system memory (much slower), or choose a smaller model.' });
+        return state;
+      }
+      plan = fitted;
+      model = { ...model, context: ctx };
+      set({ context: ctx, contextLowered: ctx });
+    }
+    const hostMB = plan ? plan.hostMB : 0;
+    const risk = ramRisk(hostMB);
+    if (risk && !force) { set({ status: 'risky', phase: '', plan, risk }); return state; }
+
+    const port = await freePort();
+    const key = crypto.randomBytes(24).toString('hex');
+    set({ phase: 'loading', port, key, plan, risk,
+      gpuLayers: plan ? plan.gpuLayers : model.gpuLayers });
+    fs.mkdirSync(logDir, { recursive: true });
+    logFile = path.join(logDir, logName);
+    const log = fs.openSync(logFile, 'w');
+
+    const c = spawn(SERVER, [
+      '-m', model.file, '--host', '127.0.0.1', '--port', String(port), '--api-key', key,
+      ...memoryArgs(model, plan), '--parallel', '1',
+      '--no-ui', '--no-ui-mcp-proxy',
+      '--alias', model.name || path.basename(model.file), // its name in answers (never the file's path)
+      // The picture add-on next to the model: it can see images.
+      ...(model.mmproj && fs.existsSync(model.mmproj) ? ['--mmproj', model.mmproj] : []),
+      // A draft model guesses ahead and this model checks the guesses: the same answers, written faster.
+      ...(model.draft && fs.existsSync(model.draft) ? ['--spec-type', 'draft-simple', '--spec-draft-model', model.draft, '--spec-draft-ngl', '999',
+        // Up to 16 guesses at a time, each only while the draft is fairly sure (measured: 27B 55 -> 97 tokens/s).
+        '--spec-draft-n-max', '16', '--spec-draft-p-min', '0.6'] : []),
+    ], { windowsHide: true, stdio: ['ignore', log, log] });
+    child = c;
+    c.on('exit', (code) => {
+      fs.closeSync(log);
+      if (child !== c) return; // unloaded on purpose
+      child = null;
+      if (state.status === 'ready') set({ status: 'error', error: reasonFromLog() || `The engine stopped (code ${code}).` });
+    });
+
+    try {
+      await waitHealthy(port, key, token, Date.now() + LOAD_LIMIT_MS);
+      if (token === loadToken) set({ status: 'ready', phase: '' });
+    } catch (e) {
+      if (token !== loadToken) return state; // another load or an unload took over
+      const msg = e.message;
+      await unload();
+      set({ status: 'error', model: model.name, file: model.file, error: msg });
+    }
+    return state;
+  }
+
+  /**
+   * After a reply was stopped: makes sure the engine really stopped writing. It asks the engine
+   * (its /slots list) for up to 3 seconds; if a slot is still busy, the engine is restarted with
+   * the same model and settings, which ends the work for certain.
+   */
+  async function ensureStopped(logDir, limitMs = 3000, wrote = true, othersBusy = () => false) {
+    if (state.status !== 'ready' || !child) return { stopped: true };
+    const end = Date.now() + limitMs;
+    let first = null; // the task ids busy at the first look: the stopped reply is one of them
+    while (Date.now() < end) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${state.port}/slots`, { headers: { Authorization: `Bearer ${state.key}` } });
+        if (!r.ok) return { stopped: true, checked: false };
+        const busy = (await r.json()).filter((s) => s.is_processing).map((s) => s.id_task);
+        if (first === null) first = busy;
+        // Done when none of those tasks runs any more (a newer task is another request, not ours).
+        if (!busy.some((t) => first.includes(t))) return { stopped: true, checked: true };
+      } catch { return { stopped: true, checked: false }; }
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    // The stopped reply had not written anything yet while another program is using the Local server:
+    // the busy task may be that program's (it may have been ahead in the queue). Never cut it off.
+    if (!wrote && othersBusy()) return { stopped: true, checked: true, shared: true };
+    // Restarted with the same model and settings. It was running a moment ago, so it is loaded again
+    // as it was (no new memory check while Windows is still taking back the old process's memory).
+    const again = { name: state.model, file: state.file, ...state.load };
+    await load(logDir, again, true);
+    return { stopped: true, restarted: true };
+  }
+
+  return {
+    load, unload, ensureStopped, freeForModelsMB,
+    /** Self-test only: shows the freeze warning for `model` without loading anything. */
+    testRisk: (model, risk) => set({ ...IDLE, status: 'risky', model: model.name, file: model.file, risk }),
+    stop: () => { if (child) { loadToken++; child.kill(); child = null; } },
+    status: () => state,
+    /** After an auto-unload: which model it was, so the next message loads it again. */
+    markIdleUnloaded: (was) => { if (state.status === 'idle') set({ idleUnloaded: was }); },
+    onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+    /** The memory plan's system-memory share while it runs (MB). */
+    hostMB: () => (state.status === 'ready' && state.plan ? state.plan.hostMB || 0 : 0),
+  };
 }
+
+// The main engine: whichever instance holds the main place. Everyone asks this one; swapping
+// with an extra model (slots.cjs) moves the main place without loading anything.
+let current = createEngine('engine.log');
+const mainListeners = new Set();
+const hooked = new WeakSet();
+function hook(inst) {
+  if (hooked.has(inst)) return;
+  hooked.add(inst);
+  inst.onChange((st) => { if (inst === current) for (const fn of mainListeners) fn(st); });
+}
+hook(current);
 
 module.exports = {
-  load, unload, ensureStopped, memoryArgs, ramRisk, freeForModelsMB,
-  /** Self-test only: shows the freeze warning for `model` without loading anything. */
-  testRisk: (model, risk) => set({ ...IDLE, status: 'risky', model: model.name, file: model.file, risk }),
-  stop: () => { if (child) { loadToken++; child.kill(); child = null; } },
-  status: () => state,
-  onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+  createEngine, memoryArgs, ramRisk,
+  load: (...a) => current.load(...a),
+  unload: () => current.unload(),
+  ensureStopped: (...a) => current.ensureStopped(...a),
+  /** System memory free for a new main model: free now plus what the main model holds (it is unloaded first). */
+  freeForModelsMB: () => current.freeForModelsMB(),
+  testRisk: (...a) => current.testRisk(...a),
+  stop: () => current.stop(),
+  status: () => current.status(),
+  markIdleUnloaded: (was) => current.markIdleUnloaded(was),
+  onChange: (fn) => { mainListeners.add(fn); return () => mainListeners.delete(fn); },
+  /** The main instance (for slots.cjs). */
+  main: () => current,
+  /** Puts `inst` in the main place and returns the one it replaces (for slots.cjs). */
+  swap(inst) {
+    const old = current;
+    hook(inst);
+    current = inst;
+    for (const fn of mainListeners) fn(current.status());
+    return old;
+  },
 };

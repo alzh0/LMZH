@@ -4,8 +4,12 @@ import type { ModelsApi } from './useModels';
 import { useGpu } from './useGpu';
 import { gb, gbFromMB, splitEstimate } from './vram';
 import { Select } from '../components/Select';
-import { FitBadge, FitCheckCard, fitSentence } from './FitBadge';
+import { FitBadge, FitCheckCard, fitSentence, MaxContextChip, maxContextText, ToolsBadge } from './FitBadge';
+import { SpillOffer, SpillRow } from './SpillSwitch';
 import { PowerCard } from './PowerCard';
+import { EngineCard } from './EngineCard';
+import { useExtras } from './useExtras';
+import type { ExtraModel } from '../lmzh';
 import { MODEL_FILES_NOTE } from './fileNote';
 
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
@@ -32,6 +36,7 @@ export function planText(plan: MemoryPlan, layers: number): string {
 }
 
 function MemoryCard({ engine }: { engine: EngineState }) {
+  const extras = useExtras();
   const mem = useGpu();
   const ram = useSystemMemory();
   const pct = mem ? Math.min(100, (mem.usedMB / mem.totalMB) * 100) : 0;
@@ -45,7 +50,7 @@ function MemoryCard({ engine }: { engine: EngineState }) {
           <div className="row-sub">{mem ? `${gbFromMB(mem.usedMB)} of ${gbFromMB(mem.totalMB)} in use · ${mem.name}` : 'Reading…'}</div>
         </div>
         <div className="loaded-now">
-          {engine.status === 'ready' && <>Loaded: <b>{engine.model}</b></>}
+          {engine.status === 'ready' && <>Loaded: <b>{engine.model}</b>{extras.filter((x) => x.status === 'ready').length > 0 && <> + {extras.filter((x) => x.status === 'ready').map((x) => x.name).join(', ')}</>}</>}
           {engine.status === 'loading' && <>{engine.phase === 'planning' ? 'Planning memory for' : 'Loading'} <b>{engine.model}</b>…</>}
           {(engine.status === 'idle' || engine.status === 'error' || engine.status === 'risky') && 'No model loaded'}
         </div>
@@ -83,8 +88,15 @@ function RiskNote({ engine }: { engine: EngineState }) {
 
 const KV_LABELS: Record<LoadSettings['kvCache'], string> = { f16: 'Full (16-bit)', q8_0: 'Compact (8-bit)', q4_0: 'Smallest (4-bit)' };
 
-function ModelRow({ m, engine, api, totalMB, freeRamMB }: { m: ModelEntry; engine: EngineState; api: ModelsApi; totalMB: number; freeRamMB: number }) {
+function ModelRow({ m, engine, api, totalMB, freeRamMB, extras }: { m: ModelEntry; engine: EngineState; api: ModelsApi; totalMB: number; freeRamMB: number; extras: ExtraModel[] }) {
   const [open, setOpen] = useState(false);
+  const [extraErr, setExtraErr] = useState('');
+  const extra = extras.find((x) => x.file === m.file);
+  const alsoLoad = async () => {
+    setExtraErr('');
+    const r = await window.lmzh.slots.load(m.file).catch((e: unknown) => ({ status: 'error', error: String((e as Error).message || e) }));
+    if (r.status !== 'ready') setExtraErr(`Could not keep it loaded too: ${r.error || 'it did not load'}`);
+  };
   const isThis = engine.file === m.file;
   const loaded = isThis && engine.status === 'ready';
   const loading = isThis && engine.status === 'loading';
@@ -99,7 +111,7 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB }: { m: ModelEntry; engin
   const ramRisk = freeRamMB > 0 && split.system > (freeRamMB - 2048) * 1024 * 1024;
   const tooBig = L.mode === 'manual' && totalMB > 0 && split.card > (totalMB - 300) * 1024 * 1024;
   const used = engine.load;
-  const changed = loaded && !!used && (['mode', 'gpuLayers', 'cpuMoe', 'context', 'kvCache', 'flashAttn'] as const)
+  const changed = loaded && !!used && (['mode', 'gpuLayers', 'cpuMoe', 'context', 'kvCache', 'flashAttn', 'draft'] as const)
     .some((k) => used[k] !== L[k]);
 
   return (
@@ -113,18 +125,40 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB }: { m: ModelEntry; engin
           {m.info?.sizeLabel && <span className="chip">{m.info.sizeLabel}</span>}
           {m.quant && <span className="chip">{m.quant}</span>}
           {moe && <span className="chip" title="Mixture of experts: only a few experts work on each word">MoE</span>}
+          {L.draft && <span className="chip draft-chip" data-tip={`Draft model: ${api.models.find((x) => x.file === L.draft)?.name ?? ''}`} data-tip-pos="below-end">Draft</span>}
+          {m.vision && <span className="chip vision-chip" data-tip={`Sees pictures: its picture add-on (${m.vision.split(/[\\/]/).pop()}) is in the same folder`} data-tip-pos="below-end">Sees pictures</span>}
           <span className="chip plain">{gb(m.size)}</span>
           <FitBadge fit={m.fit} />
+          <MaxContextChip fit={m.fit} />
+          <ToolsBadge t={m.tools} />
         </div>
         <div className="model-actions">
           {loaded && changed && <button className="btn" onClick={() => window.lmzh.loadModel(m.file)}>Reload</button>}
-          {loaded || loading
+          {extra ? (
+            <>
+              {extra.status === 'ready' && <button className="btn" onClick={() => window.lmzh.loadModel(m.file)} data-tip="Make it the model chats use (instant: it is already loaded)" data-tip-pos="below-end">Use for chat</button>}
+              <button className="btn" onClick={() => window.lmzh.slots.unload(m.file)}>{extra.status === 'loading' ? 'Cancel' : 'Unload'}</button>
+            </>
+          ) : loaded || loading
             ? <button className="btn" onClick={() => window.lmzh.unloadModel()}>{loading ? 'Cancel' : 'Unload'}</button>
-            : <button className="btn" onClick={() => window.lmzh.loadModel(m.file)}>Load</button>}
+            : (
+              <>
+                {engine.status === 'ready' && <button className="btn" onClick={alsoLoad} data-tip="Keep it loaded next to the model in use, so switching is instant (needs room in graphics memory for both)" data-tip-pos="below-end">Also load</button>}
+                <button className="btn" onClick={() => window.lmzh.loadModel(m.file)}>Load</button>
+              </>
+            )}
         </div>
       </div>
       <div className="model-path" title={m.file}>{m.file}</div>
-      {failed && <div className="note error" role="alert">{engine.error}</div>}
+      {!L.draft && (m.drafts?.length ?? 0) > 0 && !open && (
+        <div className="note draft-tip">A draft model can make it write faster: {api.models.find((x) => x.file === m.drafts![0])?.name}. <button className="link-btn" onClick={() => set({ draft: m.drafts![0] })}>Use it</button></div>
+      )}
+      {extra && <div className="note extra-note">{extra.status === 'loading' ? 'Loading alongside the model in use…' : extra.status === 'ready' ? `Loaded alongside the model in use${extra.context ? ` (context ${extra.context})` : ''}. The local server answers with it when asked by name.` : extra.error}</div>}
+      {extraErr && <div className="note error" role="alert">{extraErr}</div>}
+      {failed && !engine.needsSpill && <div className="note error" role="alert">{engine.error}</div>}
+      {failed && engine.needsSpill && <SpillOffer onChanged={() => { api.refresh(); window.lmzh.loadModel(m.file); }} text={engine.error} />}
+      {!isThis && m.fit?.needsSpill && <SpillOffer onChanged={api.refresh} text="Too big for your graphics memory alone." />}
+      {loaded && !!engine.contextLowered && <div className="note">Context lowered to {ctxLabel(engine.contextLowered)} tokens so the model fits in graphics memory. Turn on "Allow spilling to RAM" for a longer one (slower).</div>}
       {risky && <RiskNote engine={engine} />}
       {loaded && engine.plan && <div className="note plan-note">{planText(engine.plan, maxLayers)}</div>}
       {open && (
@@ -162,6 +196,13 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB }: { m: ModelEntry; engin
             <Select label="Conversation memory" value={L.kvCache} onChange={(v) => set({ kvCache: v })}
               options={(Object.keys(KV_LABELS) as LoadSettings['kvCache'][]).map((k) => ({ value: k, label: KV_LABELS[k] }))} />
           </div>
+          {(m.drafts?.length ?? 0) > 0 && (
+            <div className="setting" id={`draft-${m.file}`}>
+              <span className="setting-name">Draft model <span className="faint">a small model of the same family guesses ahead; this one checks the guesses. The same answers, often 1.5 to 2 times faster, using a little more graphics memory</span></span>
+              <Select label="Draft model" value={L.draft ?? ''} onChange={(v) => set({ draft: v })}
+                options={[{ value: '', label: 'None' }, ...(m.drafts ?? []).map((f) => ({ value: f, label: api.models.find((x) => x.file === f)?.name ?? f.split(/[\\/]/).pop() ?? f }))]} />
+            </div>
+          )}
           <div className="setting">
             <span className="setting-name">Flash attention <span className="faint">a faster, leaner way to read the chat; always on with compact memory</span></span>
             <Select label="Flash attention" value={L.kvCache !== 'f16' ? 'on' : L.flashAttn} disabled={L.kvCache !== 'f16'}
@@ -169,6 +210,7 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB }: { m: ModelEntry; engin
               options={[{ value: 'auto', label: 'Automatic' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} />
           </div>
           {m.fit && <div className="estimate fit-line">{fitSentence(m.fit)}</div>}
+          {m.fit && maxContextText(m.fit) && <div className="estimate max-ctx">{maxContextText(m.fit)} with {KV_LABELS[L.kvCache].toLowerCase()} conversation memory.{L.kvCache === 'f16' ? ' Compact memory fits about twice as much, with a very small quality cost.' : ''}</div>}
           <div className={`estimate ${tooBig || ramRisk ? 'warn' : ''}`}>
             {L.mode === 'auto'
               ? <>About {gb(split.card)} on the graphics card{split.system > 0 ? ` and ${gb(split.system)} in system memory` : ''}. The exact plan is made when it loads.</>
@@ -184,7 +226,8 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB }: { m: ModelEntry; engin
   );
 }
 
-export function ModelsScreen({ engine, api }: { engine: EngineState; api: ModelsApi }) {
+export function ModelsScreen({ engine, api, onPrivacy }: { engine: EngineState; api: ModelsApi; onPrivacy?: () => void }) {
+  const extras = useExtras();
   const mem = useGpu();
   const ram = useSystemMemory();
   return (
@@ -194,6 +237,8 @@ export function ModelsScreen({ engine, api }: { engine: EngineState; api: Models
         <button className="btn" onClick={api.refresh}>{api.scanning ? 'Looking…' : 'Look again'}</button>
       </div>
       <MemoryCard engine={engine} />
+      <EngineCard onPrivacy={onPrivacy} onChanged={api.refresh} />
+      <section className="card"><SpillRow onChanged={api.refresh} /></section>
       <PowerCard />
       <FitCheckCard />
 
@@ -201,7 +246,7 @@ export function ModelsScreen({ engine, api }: { engine: EngineState; api: Models
         {api.models.length === 0 && (api.scanning
           ? <div className="empty-state">Looking for models…</div>
           : <div className="empty-state"><strong>No models found yet</strong>Add the folder where you keep your models below. {MODEL_FILES_NOTE}</div>)}
-        {api.models.map((m) => <ModelRow key={m.file} m={m} engine={engine} api={api} totalMB={mem?.totalMB ?? 0} freeRamMB={ram?.freeMB ?? 0} />)}
+        {api.models.map((m) => <ModelRow key={m.file} m={m} engine={engine} api={api} totalMB={mem?.totalMB ?? 0} freeRamMB={ram?.freeMB ?? 0} extras={extras} />)}
       </section>
 
       <h3 className="sub-head">Model folders</h3>

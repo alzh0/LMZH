@@ -36,4 +36,37 @@ async function exportAll(win, toFile) {
   return { saved: true, file, chats: data.chats.length, projects: data.projects.length };
 }
 
-module.exports = { exportAll, collect };
+/** One chat as Markdown (headings per speaker) or plain text. Thinking and tool details are left out. */
+function chatText(chat, format) {
+  const md = format === 'md';
+  const lines = [md ? `# ${chat.title}` : chat.title, ''];
+  if (chat.model) lines.push(md ? `_Model: ${chat.model}_` : `Model: ${chat.model}`, '');
+  for (const m of chat.messages || []) {
+    const who = m.role === 'user' ? 'You' : 'LMZH';
+    lines.push(md ? `## ${who}` : `${who}:`);
+    for (const a of m.attachments || []) lines.push(md ? `> Attached: ${a.name}` : `[Attached: ${a.name}]`);
+    lines.push(String(m.content ?? '').trim(), ''); // the version on screen (others are kept in alts)
+  }
+  return `${lines.join('\n').trim()}\n`;
+}
+
+/** Saves one chat where the user chooses (`toFile` skips the question: self-test only). */
+async function exportChat(win, id, format, toFile) {
+  const chat = chats.get(String(id));
+  if (!chat) return { saved: false, error: 'This chat is not saved yet: send a message first.' };
+  const fmt = format === 'txt' ? 'txt' : 'md';
+  let file = process.env.LMZH_SELFTEST ? toFile : null;
+  if (!file) {
+    const safe = String(chat.title).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').trim().slice(0, 80) || 'Chat';
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Export this chat', defaultPath: path.join(app.getPath('documents'), `${safe}.${fmt}`),
+      filters: fmt === 'md' ? [{ name: 'Markdown', extensions: ['md'] }, { name: 'Text', extensions: ['txt'] }] : [{ name: 'Text', extensions: ['txt'] }, { name: 'Markdown', extensions: ['md'] }],
+    });
+    if (r.canceled || !r.filePath) return { saved: false };
+    file = r.filePath;
+  }
+  fs.writeFileSync(file, chatText(chat, /\.txt$/i.test(file) ? 'txt' : 'md'));
+  return { saved: true, file };
+}
+
+module.exports = { exportAll, exportChat, chatText, collect };

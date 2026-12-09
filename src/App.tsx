@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Sidebar, type Screen } from './components/Sidebar';
 import { ChatScreen } from './components/ChatScreen';
 import { SettingsScreen, type SettingsSection } from './components/SettingsScreen';
+import { ReportDialog } from './components/ReportDialog';
 import { WelcomeDialog } from './components/WelcomeDialog';
 import { useEngine } from './engine';
 import { useChat } from './chat/useChat';
@@ -17,10 +18,12 @@ import { systemFromProject, useProjects } from './projects/useProjects';
 import { ProjectsScreen } from './projects/ProjectsScreen';
 import { ColibriScreen } from './colibri/ColibriScreen';
 import { DiscoverScreen } from './discover/DiscoverScreen';
+import { SkillsScreen } from './components/SkillsScreen';
 
 export function App() {
   const [screen, setScreenRaw] = useState<Screen>('chat');
   const [settingsAt, setSettingsAt] = useState<SettingsSection | 'top' | null>(null); // Settings is a window over the app
+  const [reporting, setReporting] = useState(false); // Report a problem
   const settingsOpen = settingsAt !== null;
   const setSettingsOpen = (open: boolean, at: SettingsSection | 'top' = 'top') => setSettingsAt(open ? at : null);
   const setScreen = (s: Screen) => { setSettingsOpen(false); setScreenRaw(s); };
@@ -62,6 +65,7 @@ export function App() {
         onNewChat={() => { chat.clear(); setScreen('chat'); }}
         onSearch={actions.search}
         onSettings={() => setSettingsOpen(true)}
+        onPrivacy={() => setSettingsOpen(true, 'privacy')}
         settingsOpen={settingsOpen}
         name={prefs.prefs.name}
         collapsed={collapsed}
@@ -74,11 +78,13 @@ export function App() {
       />
       <main className="main">
         {screen === 'chat' && <ChatScreen engine={engine} chat={chat} models={models} onManage={() => setScreen('models')} onModelSettings={() => setSettingsOpen(true, 'models')} onPrivacy={() => setSettingsOpen(true, 'privacy')} onSaveDefault={chatDefaults.save} presets={presets} prefs={prefs}
+          onSkills={() => setScreen('skills')} onListChanged={list.refresh} onReport={() => setReporting(true)}
           title={list.all.find((c) => c.id === chat.chatId)?.title ?? ''}
           project={projects.current && chat.projectId ? { id: projects.current.id, name: projects.current.name } : null}
           onOpenProject={(id) => { setOpenProject(id); setScreen('projects'); }} />}
-        {screen === 'models' && <ModelsScreen engine={engine} api={models} />}
+        {screen === 'models' && <ModelsScreen engine={engine} api={models} onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
         {screen === 'discover' && <DiscoverScreen onOpenSetting={() => setSettingsOpen(true, 'privacy')} />}
+        {screen === 'skills' && <SkillsScreen onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
         {screen === 'colibri' && <ColibriScreen engine={engine} />}
         {screen === 'projects' && (
           <ProjectsScreen api={projects} chats={list.all} openId={openProject} onOpenProject={setOpenProject}
@@ -87,7 +93,8 @@ export function App() {
         )}
         {screen === 'server' && <ServerScreen engine={engine} />}
       </main>
-      {settingsOpen && <SettingsScreen prefs={prefs} start={settingsAt === 'top' ? undefined : settingsAt ?? undefined} onShortcuts={() => setShortcuts(true)} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsScreen prefs={prefs} start={settingsAt === 'top' ? undefined : settingsAt ?? undefined} onShortcuts={() => setShortcuts(true)} onClose={() => setSettingsOpen(false)} onReport={() => setReporting(true)} />}
+      {reporting && <ReportDialog chatId={chat.chatId} onClose={() => setReporting(false)} onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
       {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
       {welcome && <WelcomeDialog prefs={prefs} onClose={() => { setWelcome(false); models.refresh(); }} />}
     </div>

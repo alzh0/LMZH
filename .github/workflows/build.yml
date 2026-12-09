@@ -1,0 +1,93 @@
+# Builds and tests the LMZH installers on GitHub's computers: Windows (x64), Windows on ARM (beta)
+# and Linux (beta, an AppImage). Each job runs the checks, fetches the bundled parts from their
+# official sources (fixed checksums), builds the installer and keeps it as a download on the run's
+# page for 7 days.
+#
+# Started by hand only (Actions › Build installers › Run workflow), so it uses no Actions minutes
+# until you ask. Once the repository is public (public repositories build for free), it can also run
+# on every new release: add these two lines under `on:` next to `workflow_dispatch:`
+#     release:
+#       types: [published]
+#
+# Code signing (later): once the SignPath Foundation has approved the project, set the repository
+# variable SIGNPATH_ENABLED to true and add the secret SIGNPATH_API_TOKEN (and the variables
+# SIGNPATH_ORGANIZATION_ID and SIGNPATH_PROJECT_SLUG); the Windows jobs then send their installer
+# to be signed before keeping it.
+name: Build installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: npm ci --no-audit --no-fund
+      - name: Checks
+        run: npm run check
+      - name: Fetch the bundled parts
+        run: node scripts/fetch-parts.cjs win-${{ matrix.arch }}
+      - name: Build the installer
+        run: node scripts/installer.cjs --public ${{ matrix.arch == 'arm64' && '--arm64' || '' }}
+      - name: Sign (SignPath Foundation)
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: release-signed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LMZH-windows-${{ matrix.arch }}
+          path: |
+            release/*.exe
+            release-signed/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - name: Libraries the engines and the window need
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgomp1 libvulkan1 libfuse2t64
+      - run: npm ci --no-audit --no-fund
+      - name: Checks
+        run: npm run check
+      - name: Fetch the bundled parts
+        run: bash scripts/linux/parts.sh
+      - name: Build the AppImage
+        run: node scripts/installer.cjs --linux --public
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LMZH-linux-x64
+          path: release/*.AppImage
+          if-no-files-found: error
+          retention-days: 7

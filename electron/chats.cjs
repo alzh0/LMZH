@@ -20,6 +20,12 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
+/** The skills pinned in a chat: plain skill names, at most 10 (null when not given). */
+function cleanPins(v) {
+  if (!Array.isArray(v)) return null;
+  return [...new Set(v.filter((n) => typeof n === 'string' && /^[\w.-]{1,64}$/.test(n)))].slice(0, 10);
+}
+
 /** Keeps only known chat settings, as numbers in sane ranges. */
 function cleanSettings(s) {
   if (!s || typeof s !== 'object') return null;
@@ -31,6 +37,8 @@ function cleanSettings(s) {
     topK: Math.round(num(s.topK, 0, 200, 40)),
     repeatPenalty: num(s.repeatPenalty, 0.8, 2, 1),
     maxTokens: Math.round(num(s.maxTokens, 0, 262144, 0)),
+    answerFormat: ['text', 'json', 'schema'].includes(s.answerFormat) ? s.answerFormat : 'text',
+    jsonSchema: String(s.jsonSchema ?? '').slice(0, 20000),
   };
 }
 
@@ -65,6 +73,7 @@ function save(chat) {
     messages: Array.isArray(chat.messages) ? chat.messages : old?.messages || [],
     settings: cleanSettings(chat.settings) || old?.settings || null,
     projectId: typeof chat.projectId === 'string' && ID.test(chat.projectId) ? chat.projectId : old?.projectId || null,
+    pinnedSkills: cleanPins(chat.pinnedSkills) ?? old?.pinnedSkills ?? [],
   };
   fs.mkdirSync(dir(), { recursive: true });
   const tmp = `${fileFor(id)}.tmp`;
@@ -80,6 +89,7 @@ function update(id, patch) {
   if (typeof patch.title === 'string') c.title = patch.title.trim().slice(0, 200) || c.title;
   if (typeof patch.starred === 'boolean') c.starred = patch.starred;
   if (patch.settings) c.settings = cleanSettings(patch.settings) || c.settings;
+  if (cleanPins(patch.pinnedSkills)) c.pinnedSkills = cleanPins(patch.pinnedSkills);
   return save({ ...c, touch: false });
 }
 

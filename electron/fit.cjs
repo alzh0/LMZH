@@ -6,9 +6,18 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const FIT = path.join(require('./paths.cjs').binDir(), 'llama', 'llama-fit-params.exe');
+const engines = require('./engines.cjs');
 const FIT_LIMIT_MS = 60000;
 const TARGET_MB = 1024; // graphics memory the plan leaves free for Windows and the screen
+
+/**
+ * Graphics memory the planner does not know about: the picture add-on and the draft model (each its
+ * file and about a fifth more to work, the draft also its own conversation memory).
+ */
+function mmprojMB(model) {
+  const mb = (f, extra) => { try { return f ? Math.round((fs.statSync(f).size / 1048576) * 1.2) + extra : 0; } catch { return 0; } };
+  return mb(model.mmproj, 128) + mb(model.draft, 256 + Math.round((model.context || 4096) / 32));
+}
 
 /** The engine flags every plan and every load share (flash attention, cache type). */
 function memoryFlags(load) {
@@ -32,7 +41,7 @@ function parseLog(text) {
   const lines = text.split(/\r?\n/);
   let pick = null;
   for (let i = 0; i < lines.length; i++) {
-    const d = lines[i].match(/- CUDA0 .*\|\s*(\d+) = +(-?\d+) \+ \( *(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)\)/);
+    const d = lines[i].match(/- (?:CUDA|Vulkan|ROCm|SYCL)0 .*\|\s*(\d+) = +(-?\d+) \+ \( *(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)\)/);
     if (!d) continue;
     const [free, self] = [Number(d[2]), Number(d[3])];
     const h = (lines[i + 1] || '').match(/- Host\s*\|\s*(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)/);
@@ -51,14 +60,22 @@ function parseLog(text) {
  */
 function plan(logDir, model) {
   return new Promise((resolve, reject) => {
-    if (!fs.existsSync(FIT)) return reject(new Error('The planner is missing (bin/llama/llama-fit-params.exe).'));
+    // The processor-only engine has nothing to split: the whole model sits in system memory.
+    if (engines.using() === 'cpu') {
+      let size = 0; try { size = fs.statSync(model.file).size; } catch { /* checked by the caller */ }
+      const hostMB = Math.round(size / 1048576) + Math.round(model.context / 16);
+      return resolve({ args: ['-c', String(model.context), '-ngl', '0'], gpuLayers: 0, splitLayers: 0, gpuMB: 0, hostMB, freeMB: 0 });
+    }
+    const FIT = engines.fitTool();
+    if (!fs.existsSync(FIT)) return reject(new Error('The planner is missing (llama-fit-params).'));
     fs.mkdirSync(logDir, { recursive: true });
     const logFile = path.join(logDir, 'plan.log');
     const log = fs.openSync(logFile, 'w');
     let stdout = '';
     const c = spawn(FIT, [
       '-v', '-m', model.file, '-c', String(model.context), '--parallel', '1',
-      '--fit-target', String(TARGET_MB), ...memoryFlags(model),
+      // The planner does not know the picture add-on: room for it (and its work) is kept free.
+      '--fit-target', String(TARGET_MB + mmprojMB(model)), ...memoryFlags(model),
     ], { windowsHide: true, stdio: ['ignore', 'pipe', log] });
     const timer = setTimeout(() => c.kill(), FIT_LIMIT_MS);
     c.stdout.on('data', (b) => { stdout += b; });

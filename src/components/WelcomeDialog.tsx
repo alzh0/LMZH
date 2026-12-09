@@ -10,6 +10,7 @@ import { suggestPair, useAutoSwitch } from '../models/AutoSwitchCard';
 import { PriceInputs, usePowerPrice } from '../models/PowerCard';
 import { LogoMark } from './Icons';
 import { MODEL_FILES_NOTE } from '../models/fileNote';
+import { useInternet } from '../useInternet';
 
 const THEMES: { id: ThemeChoice; label: string }[] = [{ id: 'light', label: 'Light' }, { id: 'dark', label: 'Dark' }, { id: 'system', label: 'Match Windows' }];
 const FONTS: { id: ChatFont; label: string }[] = [{ id: 'default', label: 'Default' }, { id: 'sans', label: 'Inter' }, { id: 'dyslexic', label: 'Dyslexia-friendly' }];
@@ -36,6 +37,7 @@ export function WelcomeDialog({ prefs, onClose }: { prefs: PrefsApi; onClose: ()
   const { helper, set: setHelper } = useHelper();
   const { auto, set: setAuto } = useAutoSwitch();
   const power = usePowerPrice();
+  const net = useInternet();
   useEffect(() => { window.lmzh.listModels().then(setModels); }, []);
   useEffect(() => { applyTheme(theme); }, [theme]);
 
@@ -54,43 +56,48 @@ export function WelcomeDialog({ prefs, onClose }: { prefs: PrefsApi; onClose: ()
 
   return (
     <div className="dialog-backdrop welcome-backdrop">
-      <div className="welcome-modal" role="dialog" aria-modal="true" aria-label="Welcome to LMZH">
+      <div className="welcome-modal" role="dialog" aria-modal="true" aria-label="Welcome to LM Manager LMZH">
         <header className="welcome-head">
           <LogoMark size={34} />
           <div>
-            <h2>Welcome to LMZH</h2>
+            <h2>Welcome to LM Manager LMZH</h2>
             <p className="row-sub">A few settings worth a look before you start. Everything is optional and stays changeable in Settings.</p>
           </div>
         </header>
         <div className="welcome-list">
-          <Item n={1} title="Colour mode" sub="Light, dark, or the same as Windows.">
+          <Item n={1} title="Internet access" sub={net.on
+            ? 'On: LMZH can connect outside this PC, for example to download models. Your chats stay on this PC.'
+            : 'Off: LMZH works fully offline and nothing leaves your PC. Turn it on to download models in Discover or send problem reports; you can turn it off any time.'}>
+            <Switch on={net.on} label="Internet access" onChange={(v) => net.change(v)} />
+          </Item>
+          <Item n={2} title="Colour mode" sub="Light, dark, or the same as Windows.">
             <div className="segmented">{THEMES.map((t) => <button key={t.id} className={theme === t.id ? 'on' : ''} onClick={() => setTheme(t.id)}>{t.label}</button>)}</div>
           </Item>
-          <Item n={2} title="Chat font" sub="Dyslexia-friendly uses wider, easier letters.">
+          <Item n={3} title="Chat font" sub="Dyslexia-friendly uses wider, easier letters.">
             <div className="segmented">{FONTS.map((f) => <button key={f.id} className={prefs.prefs.chatFont === f.id ? 'on' : ''} onClick={() => prefs.set({ chatFont: f.id })}>{f.label}</button>)}</div>
           </Item>
-          <Item n={3} title="What should LMZH call you?" sub="Used in the greeting and given to the model.">
+          <Item n={4} title="What should LMZH call you?" sub="Used in the greeting and given to the model.">
             <input className="text-input" aria-label="Your name" placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} />
           </Item>
-          <Item n={4} title="Your models" sub={`${models === null ? 'Looking for models…'
+          <Item n={5} title="Your models" sub={`${models === null ? 'Looking for models…'
             : models.length ? `Found ${models.length} models; ${fits} fit fully on your graphics card.` : 'No models found yet. Add the folder where you keep them.'} ${MODEL_FILES_NOTE}`}>
             <button className="btn" onClick={addFolder}>Add folder</button>
           </Item>
-          <Item n={5} isNew title="Helper AI" sub={helper.installed
+          <Item n={6} isNew title="Helper AI" sub={helper.installed
             ? 'A tiny AI built into LMZH. It names chats, helps the auto switch and explains app words. Runs on the processor.'
             : 'A tiny AI built into LMZH. Not installed in this copy.'}>
             <Switch on={helper.on} label="Helper AI" onChange={(v) => { if (helper.installed) setHelper(v); }} />
           </Item>
-          <Item n={6} isNew title="Auto model switch" sub="A quick model for simple messages, a strong one for hard questions. Picks the pair from your models.">
+          <Item n={7} isNew title="Auto model switch" sub="A quick model for simple messages, a strong one for hard questions. Picks the pair from your models.">
             <Switch on={auto.on} label="Auto model switch" onChange={autoOn} />
           </Item>
-          <Item n={7} isNew title="Privacy proof" sub={check
+          <Item n={8} isNew title="Privacy proof" sub={check
             ? (check.sealed ? `✓ Nothing left this PC: ${check.connections.length} open connections, all inside this PC.` : 'Something reached the internet: see Settings › Privacy.')
             : 'Check every connection LMZH has open, straight from Windows.'}>
             <button className="btn" disabled={checking} onClick={async () => { setChecking(true); setCheck(await window.lmzh.privacy.check()); setChecking(false); }}>
               {checking ? 'Checking…' : 'Check now'}</button>
           </Item>
-          <Item n={8} isNew title="Energy and cost" sub="Show each reply's energy and each chat's electricity cost (graphics card only). The Models page always shows the card's temperature and power.">
+          <Item n={9} isNew title="Energy and cost" sub="Show each reply's energy and each chat's electricity cost (graphics card only). The Models page always shows the card's temperature and power.">
             <div className="welcome-price">{power.price.show && <PriceInputs />}
               <Switch on={power.price.show} label="Energy and cost" onChange={(v) => power.setPrice({ show: v })} /></div>
           </Item>

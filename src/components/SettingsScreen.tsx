@@ -1,9 +1,12 @@
+import { SpillRow } from '../models/SpillSwitch';
+import { IdleRow } from '../models/IdleRow';
+import { version } from '../../package.json';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { applyTheme, savedTheme, type ThemeChoice } from '../theme';
 import { useInternet } from '../useInternet';
 import { BUILT_IN_STYLES, type PrefsApi } from '../prefs';
 import type { ChatFont, ChatStyle, DesktopStatus } from '../lmzh';
-import { IconCube, IconMonitor, IconPalette, IconPen, IconSearch, IconShield, IconUser, IconX } from './Icons';
+import { IconCube, IconHelp, IconMonitor, IconPalette, IconPen, IconSearch, IconShield, IconUser, IconX } from './Icons';
 import { AutoSwitchCard } from '../models/AutoSwitchCard';
 import { PrivacyCard } from './PrivacyCard';
 import { PowerPriceRow } from '../models/PowerCard';
@@ -108,16 +111,17 @@ const SECTIONS = [
   { id: 'general', label: 'General', icon: <IconUser />, words: 'profile name call you personal preferences' },
   { id: 'appearance', label: 'Appearance', icon: <IconPalette />, words: 'theme colours colors light dark windows chat font dyslexia serif sans' },
   { id: 'styles', label: 'Styles', icon: <IconPen />, words: 'style normal concise explanatory formal create writing' },
-  { id: 'models', label: 'Models', icon: <IconCube />, words: 'auto model switch quick strong helper ai power heat energy electricity price cost' },
+  { id: 'models', label: 'Models', icon: <IconCube />, words: 'auto model switch quick strong helper ai power heat energy electricity price cost idle unload free graphics spill spilling ram system memory graphics vram' },
   { id: 'desktop', label: 'Desktop app', icon: <IconMonitor />, words: 'login startup quick entry hotkey tray zoom keyboard shortcuts' },
   { id: 'privacy', label: 'Privacy', icon: <IconShield />, words: 'internet access offline online connections export data backup proof check network traffic seal allow files reading folders' },
+  { id: 'help', label: 'Help', icon: <IconHelp />, words: 'report a problem bug issue github version about support' },
 ] as const;
 type SectionId = typeof SECTIONS[number]['id'];
 
 /** Settings, a window over the app: a menu on the left (with search), the rows on the right. */
 export type SettingsSection = typeof SECTIONS[number]['id'];
 
-export function SettingsScreen({ prefs, onShortcuts, onClose, start }: { prefs: PrefsApi; onShortcuts: () => void; onClose: () => void; start?: SettingsSection }) {
+export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }: { prefs: PrefsApi; onShortcuts: () => void; onClose: () => void; start?: SettingsSection; onReport?: () => void }) {
   const [theme, setTheme] = useState<ThemeChoice>(savedTheme());
   const [query, setQuery] = useState('');
   const [current, setCurrent] = useState<SectionId>('general');
@@ -282,6 +286,7 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start }: { prefs: 
             {shown('models') && (
               <section className="settings-section" id="settings-models">
                 <h3>Models</h3>
+                <div className="card"><SpillRow /><IdleRow /></div>
                 <HelperCard Switch={Switch} />
                 <AutoSwitchCard Switch={Switch} />
                 <div className="card"><PowerPriceRow Switch={Switch} /></div>
@@ -310,6 +315,19 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start }: { prefs: 
                   <Row title="Export your data" sub={exported || 'All chats, projects, presets and settings in one file you keep.'}>
                     <button className="btn" onClick={doExport}>Export</button>
                   </Row>
+                </div>
+              </section>
+            )}
+
+            {shown('help') && (
+              <section className="settings-section" id="settings-help">
+                <h3>Help</h3>
+                <div className="card">
+                  <Row title="Report a problem" sub="Describe what went wrong. You see the whole report first, then copy or save it (offline) or send it on GitHub (needs Internet access). Also /report in a chat.">
+                    <button className="btn" id="report-open" onClick={() => { onClose(); onReport?.(); }}>Report a problem</button>
+                  </Row>
+                  <Row title="Commands" sub="Type /help in a chat to see every command." />
+                  <Row title="About" sub={`LM Manager LMZH, version ${version}. Runs AI models on this PC, offline unless you turn on Internet access. MIT license; the programs it includes keep their own licenses (THIRD_PARTY_NOTICES.txt next to the app).`} />
                 </div>
               </section>
             )}

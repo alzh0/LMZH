@@ -1,9 +1,19 @@
 // Streams one reply from the engine (llama-server's OpenAI-style API on 127.0.0.1).
 import type { EngineState } from '../lmzh';
-import { requestFields, type ChatSettings } from './sampling';
+import { requestFields, responseFormat, type ChatSettings } from './sampling';
 
-export type Turn = { role: 'user' | 'assistant' | 'system'; content: string };
+export type ToolCall = { id: string; name: string; arguments: string };
+export type Turn = {
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  /** Text, or (a user message with pictures) text and picture parts. */
+  content: string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
+  /** An assistant turn that asked for tools, and a tool's answer to one of them. */
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+};
 export type Timings = { predicted_per_second?: number; predicted_n?: number };
+/** What one request ended with: its speed, and the tools the model asked for (none: the reply is complete). */
+export type StreamEnd = { timings?: Timings; toolCalls: ToolCall[] };
 
 /**
  * The system message: the chat's own system prompt, then what applies to every chat (your
@@ -43,7 +53,8 @@ export async function streamReply(
   thinking: boolean,
   signal: AbortSignal,
   onDelta: (kind: 'content' | 'reasoning', text: string) => void,
-): Promise<Timings | undefined> {
+  tools: unknown[] = [],
+): Promise<StreamEnd> {
   const res = await fetch(`http://127.0.0.1:${engine.port}/v1/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${engine.key}` },
@@ -51,6 +62,8 @@ export async function streamReply(
       messages: withSystem(turns, settings.systemPrompt, extraSystem),
       stream: true,
       ...requestFields(settings, thinking),
+      // A JSON answer format and tool calls do not mix: with a format set, no tools are offered.
+      ...(tools.length && !responseFormat(settings) ? { tools } : {}),
       // Colibri needs the model's name, takes the Thinking switch at the top level and
       // sends no `timings`: ask it for the token count so the speed can be worked out here.
       ...(engine.backend === 'colibri' ? { model: engine.model, enable_thinking: thinking, stream_options: { include_usage: true } } : {}),
@@ -68,6 +81,9 @@ export async function streamReply(
   const decoder = new TextDecoder();
   let buffer = '';
   let timings: Timings | undefined;
+  // Tool calls arrive in pieces: the name first, then the arguments a few characters at a time.
+  const calls: { id: string; name: string; arguments: string }[] = [];
+  const end = (): StreamEnd => ({ timings, toolCalls: calls.filter((c) => c.name).map((c, i) => ({ ...c, id: c.id || `call_${i}` })) });
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -78,13 +94,20 @@ export async function streamReply(
       const line = raw.trim();
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
-      if (data === '[DONE]') return timings;
+      if (data === '[DONE]') return end();
       let chunk: any;
       try { chunk = JSON.parse(data); } catch { continue; }
       const delta = chunk.choices?.[0]?.delta;
       if (!firstToken && (delta?.reasoning_content || delta?.content)) firstToken = performance.now();
       if (delta?.reasoning_content) onDelta('reasoning', delta.reasoning_content);
       if (delta?.content) onDelta('content', delta.content);
+      for (const tc of delta?.tool_calls ?? []) {
+        const i = typeof tc.index === 'number' ? tc.index : calls.length;
+        calls[i] = calls[i] ?? { id: '', name: '', arguments: '' };
+        if (tc.id) calls[i].id = tc.id;
+        if (tc.function?.name) calls[i].name += tc.function.name;
+        if (tc.function?.arguments) calls[i].arguments += tc.function.arguments;
+      }
       if (chunk.timings) timings = chunk.timings;
       // No `timings` (Colibri): the speed from its token count over the writing time.
       else if (chunk.usage?.completion_tokens && !timings) {
@@ -94,5 +117,5 @@ export async function streamReply(
       }
     }
   }
-  return timings;
+  return end();
 }

@@ -48,20 +48,71 @@ function ramBandwidthGBs(mts, sticks) {
   return (mts * 8 * Math.min(2, Math.max(1, sticks))) / 1000;
 }
 
+/**
+ * Graphics memory speed for a card nvidia-smi cannot read (AMD, Intel): its bus from its memory
+ * size, at 18 Gbps per pin (the usual GDDR6 speed). An estimate, refined by measured speeds.
+ */
+function guessBandwidthGBs(totalMB) {
+  return (18000 * bySize(totalMB)) / 8 / 1000;
+}
+
+/**
+ * The devices an engine sees, from its own list (`llama-server --list-devices`), such as
+ * "  Vulkan0: AMD Radeon RX 7800 XT (16368 MiB, 15800 MiB free)". Returns [{ name, totalMB }].
+ */
+function parseDevices(text) {
+  const out = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:CUDA|Vulkan|ROCm|SYCL)\d+:\s*(.+?)\s*\((\d+) MiB,\s*\d+ MiB free\)/);
+    if (m) out.push({ name: m[1], totalMB: Number(m[2]) });
+  }
+  return out;
+}
+
+/**
+ * Several cards of the same kind: llama.cpp splits the model's layers over them, so their memory
+ * adds up; each token still runs through every card in turn, so the speed is the slowest card's.
+ */
+function combine(cards) {
+  if (!cards.length) return null;
+  const totalMB = cards.reduce((a, c) => a + c.totalMB, 0);
+  const slow = cards.reduce((a, c) => (c.bandwidthGBs < a.bandwidthGBs ? c : a));
+  const name = cards.length > 1 ? `${cards[0].name} ×${cards.length}` : cards[0].name;
+  return { ...slow, name, totalMB, cards: cards.length };
+}
+
 let cached = null;
+let cachedFor = '';
 let tries = 0; // readings without a graphics card so far: kept only after a few, in case nvidia-smi only hiccupped
 
-/** { gpu: { name, totalMB, memClockMHz, busBits, bandwidthGBs } | null, ram: { totalMB, mts, sticks, bandwidthGBs } } */
-async function specs() {
-  if (cached) return cached;
+/** The graphics memory the engine in use can fill, or null (processor only, or built-in graphics only). */
+async function readGpu() {
+  const engines = require('./engines.cjs');
+  const id = engines.using();
+  if (id === 'cpu') return null;
   const g = await run('nvidia-smi', ['--query-gpu=name,memory.total,clocks.max.memory', '--format=csv,noheader,nounits']);
-  let gpu = null;
-  if (g) {
-    const [name, total, clock] = g.split('\n')[0].split(',').map((s) => s.trim());
-    const totalMB = Number(total) || 0;
-    const bits = busBits(name, totalMB);
-    gpu = { name, totalMB, memClockMHz: Number(clock) || 0, busBits: bits, bandwidthGBs: gpuBandwidthGBs(Number(clock) || 0, bits) };
-  }
+  const nvidia = g.split(/\r?\n/).map((l) => l.split(',').map((s) => s.trim())).filter((p) => p.length === 3 && p[0])
+    .map(([name, total, clock]) => {
+      const totalMB = Number(total) || 0;
+      const bits = busBits(name, totalMB);
+      return { name, totalMB, memClockMHz: Number(clock) || 0, busBits: bits, bandwidthGBs: gpuBandwidthGBs(Number(clock) || 0, bits) };
+    });
+  if (id === 'cuda') return combine(nvidia);
+  // Other engines: the cards they list, without built-in graphics (those share the system memory,
+  // so the model runs at system-memory speed and the system-memory rules apply).
+  const list = await engines.gpus();
+  const same = (a, b) => a.toLowerCase().replace(/\s+/g, ' ').trim() === b.toLowerCase().replace(/\s+/g, ' ').trim();
+  const devices = parseDevices(await run(engines.server(), ['--list-devices'], 15000))
+    .filter((d) => !list.some((w) => w.integrated && same(w.name, d.name)));
+  return combine(devices.map((d) => nvidia.find((n) => same(n.name, d.name))
+    || { name: d.name, totalMB: d.totalMB, memClockMHz: 0, busBits: bySize(d.totalMB), bandwidthGBs: guessBandwidthGBs(d.totalMB) }));
+}
+
+/** { gpu: { name, totalMB, memClockMHz, busBits, bandwidthGBs, cards } | null, ram: { totalMB, mts, sticks, bandwidthGBs } } */
+async function specs() {
+  const engineId = await require('./engines.cjs').refresh();
+  if (cached && cachedFor === engineId) return cached;
+  const gpu = await readGpu();
   const r = process.platform === 'win32'
     ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       'Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "$($_.ConfiguredClockSpeed),$($_.Speed)" }'], 10000)
@@ -70,8 +121,8 @@ async function specs() {
   const mts = Math.max(0, ...sticks.map((l) => Number(l.split(',')[0]) || Number(l.split(',')[1]) || 0)) || 4800;
   const ram = { totalMB: Math.round(os.totalmem() / 1048576), mts, sticks: sticks.length || 2, bandwidthGBs: ramBandwidthGBs(mts, sticks.length || 2) };
   const result = { gpu, ram };
-  if (gpu || ++tries >= 3) cached = result;
+  if (gpu || engineId === 'cpu' || ++tries >= 3) { cached = result; cachedFor = engineId; }
   return result;
 }
 
-module.exports = { specs, busBits, gpuBandwidthGBs, ramBandwidthGBs };
+module.exports = { specs, busBits, gpuBandwidthGBs, ramBandwidthGBs, parseDevices, combine, guessBandwidthGBs };

@@ -64,6 +64,7 @@ function readGguf(file) {
       const key = r.str();
       const v = r.value(r.u32());
       if (typeof v !== 'object') values[key] = v;
+      else if (v && typeof v.array === "number") values[`${key}#count`] = v.array; // the size of a list (the vocabulary, say)
     }
     return { version, values };
   } finally {
@@ -93,6 +94,11 @@ function modelInfo(values) {
     slidingWindow: get('attention.sliding_window') || 0,
     keyLengthSwa: get('attention.key_length_swa') || 0,
     valueLengthSwa: get('attention.value_length_swa') || 0,
+    // The vocabulary's fingerprint: a draft model must have the very same one as the model it helps.
+    vocab: values['tokenizer.ggml.model'] && values['tokenizer.ggml.tokens#count']
+      ? `${values['tokenizer.ggml.model']}|${values['tokenizer.ggml.pre'] || ''}|${values['tokenizer.ggml.tokens#count']}` : '',
+    // Whether the chat template has tool calls (the template itself is long and stays out).
+    toolTemplate: typeof values['tokenizer.chat_template'] === 'string' ? require('./toolfit.cjs').templateKnowsTools(values['tokenizer.chat_template']) : null,
   };
 }
 

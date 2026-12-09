@@ -1,7 +1,7 @@
 // Writes build/icon.ico (the LZ ribbon, logo B) from the same pixels the app draws at run time
 // (electron/icon.cjs), so the installer, LMZH.exe, the Start menu and the window all match.
 // Small sizes are stored as plain bitmaps, 256 as PNG (what Windows expects in an .ico).
-// Usage: node scripts/make-ico.cjs [out.ico]
+// Usage: node scripts/make-ico.cjs [out.ico | out.png]
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
@@ -72,7 +72,8 @@ function ico() {
 if (require.main === module) {
   const out = process.argv[2] || path.join(__dirname, '..', 'build', 'icon.ico');
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, ico());
+  // A .png name writes one 512-pixel picture (the Linux icon); anything else the .ico.
+  fs.writeFileSync(out, /\.png$/i.test(out) ? pngEntry(512) : ico());
   console.log(`wrote ${out}`);
 }
 

@@ -1,7 +1,7 @@
 // "Will it fit?": a small badge with the verdict and the expected writing speed, and a
 // card to check a model before downloading it.
 import { useEffect, useState } from 'react';
-import type { FitVerdict, HardwareSpecs } from '../lmzh';
+import type { FitVerdict, HardwareSpecs, ToolsRating } from '../lmzh';
 import { gb } from './vram';
 
 const WORDS: Record<FitVerdict['level'], string> = {
@@ -15,7 +15,25 @@ export const speedText = (f: FitVerdict) =>
   `${f.measured ? '' : '~'}${f.tokensPerSec >= 10 ? Math.round(f.tokensPerSec) : f.tokensPerSec.toFixed(1)} tokens/s`;
 
 /** One sentence that explains the verdict in plain words. */
+const ctxText = (n: number) => (n >= 1024 ? `${n / 1024}k` : String(n));
+
+/** The longest context that fits in graphics memory, in words. */
+export function maxContextText(f: FitVerdict): string {
+  if (f.maxContext === undefined) return '';
+  return f.maxContext > 0 ? `Max context on the graphics card: ${ctxText(f.maxContext)} tokens` : 'Does not fit on the graphics card even with a short context';
+}
+
+/** A short chip: the longest context that fits on the graphics card. */
+export function MaxContextChip({ fit, estimate }: { fit?: FitVerdict; estimate?: boolean }) {
+  if (!fit || !fit.maxContext) return null;
+  const tip = `${maxContextText(fit)}${estimate ? ' (an estimate from the model size)' : ''}, with full 16-bit conversation memory unless you chose compact. Compact memory fits about twice as much.`;
+  return <span className="chip ctx-chip" data-tip={tip} data-tip-pos="below-end">{ctxText(fit.maxContext)} context</span>;
+}
+
 export function fitSentence(f: FitVerdict): string {
+  if (f.needsSpill) {
+    return `Needs about ${gb(f.needBytes)}: more than your graphics memory holds. Turn on "Allow spilling to RAM" to run it partly from system memory (much slower), or pick a smaller version.`;
+  }
   const where = f.systemBytes > 0
     ? `${gb(f.cardBytes)} on the graphics card and ${gb(f.systemBytes)} in system memory`
     : `${gb(f.needBytes)}, all on the graphics card`;
@@ -28,11 +46,28 @@ export function fitSentence(f: FitVerdict): string {
 
 export function FitBadge({ fit }: { fit?: FitVerdict }) {
   if (!fit) return null;
+  if (fit.needsSpill) {
+    return (
+      <span className="fit-badge no" data-tip={fitSentence(fit)} aria-label="Too big for your graphics memory">
+        <span className="fit-dot" />Too big for your GPU
+      </span>
+    );
+  }
   return (
     <span className={`fit-badge ${fit.level}`} data-tip={fitSentence(fit)} aria-label={`${WORDS[fit.level]}, ${speedText(fit)}`}>
       <span className="fit-dot" />{WORDS[fit.level]} · {speedText(fit)}
     </span>
   );
+}
+
+const TOOL_WORDS: Record<ToolsRating['level'], string> = {
+  good: 'Skills and tools: good', ok: 'Skills and tools: OK', weak: 'Skills and tools: weak', none: 'No tool support', unknown: '',
+};
+
+/** How well the model can use skills and tools, with the reason in its tooltip. */
+export function ToolsBadge({ t }: { t?: ToolsRating }) {
+  if (!t || t.level === 'unknown') return null;
+  return <span className={`tools-badge ${t.level}`} data-tip={t.note} data-tip-pos="below-end" aria-label={`${TOOL_WORDS[t.level]}. ${t.note}`}>{TOOL_WORDS[t.level]}</span>;
 }
 
 /** Check a model you are thinking of downloading: its file size (and, for MoE, its total and active size). */

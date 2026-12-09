@@ -3,7 +3,7 @@ import { ChatSettingsPanel } from '../chat/ChatSettingsPanel';
 import { PresetPicker } from '../chat/PresetPicker';
 import type { PresetsApi } from '../chat/usePresets';
 import type { ChatSettings } from '../chat/sampling';
-import { IconArrowDown, IconSliders, LogoMark } from './Icons';
+import { IconArrowDown, IconPin, IconSliders, IconX, LogoMark } from './Icons';
 import { ModelPicker } from '../models/ModelPicker';
 import { useAutoSwitch } from '../models/AutoSwitchCard';
 import { ActivityBar } from '../chat/ActivityBar';
@@ -17,6 +17,7 @@ import type { EngineState } from '../lmzh';
 import { allStyles, type PrefsApi } from '../prefs';
 import type { Attachment } from '../lmzh';
 import { readDropped } from '../chat/attachments';
+import { runCommand, type CommandNote } from '../chat/commands';
 
 /** The greeting: "Hi Sam, how can I help you!", or without a name when LMZH has none. */
 function greeting(name: string): string {
@@ -38,14 +39,24 @@ type Props = {
   engine: EngineState; chat: ReturnType<typeof useChat>; models: ModelsApi;
   onManage: () => void; onModelSettings: () => void; onPrivacy: () => void; onSaveDefault: (s: ChatSettings) => Promise<void>; presets: PresetsApi; prefs: PrefsApi;
   project: { id: string; name: string } | null; onOpenProject: (id: string) => void; title: string;
+  onSkills: () => void; onListChanged: () => void; onReport?: () => void;
 };
 
-export function ChatScreen({ engine, chat, models, onManage, onModelSettings, onPrivacy, onSaveDefault, presets, prefs, project, onOpenProject, title }: Props) {
+export function ChatScreen({ engine, chat, models, onManage, onModelSettings, onPrivacy, onSaveDefault, presets, prefs, project, onOpenProject, title, onSkills, onListChanged, onReport }: Props) {
   const [panel, setPanel] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [notice, setNotice] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [cmdNote, setCmdNote] = useState<CommandNote | null>(null);
   useEffect(() => { setAttachments([]); setNotice(''); }, [chat.chatId]);
+  const onCommand = async (name: string, arg: string) => {
+    setCmdNote(null);
+    try {
+      setCmdNote(await runCommand({ chat, engine, models, onManage, onSkills, onPrivacy, onReport, onListChanged }, name, arg));
+    } catch (e) {
+      setCmdNote({ title: `/${name}`, lines: [String((e as Error).message || e)], error: true });
+    }
+  };
   // Text files dropped anywhere on the chat become attachments (drag and drop).
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -53,7 +64,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
     if (!e.dataTransfer.files.length) return;
     const { added, skipped } = await readDropped(e.dataTransfer.files);
     setAttachments((a) => [...a, ...added]);
-    setNotice(skipped.length ? `Not attached: ${skipped.join(', ')}. Only text files up to 1 MB.` : '');
+    setNotice(skipped.length ? `Not attached: ${skipped.join(', ')}. Text files up to 1 MB and pictures up to 10 MB.` : (added.some((a) => a.image) && !engine.vision ? 'The model loaded now cannot see pictures: choose one marked "Sees pictures".' : ''));
   };
   const list = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -83,8 +94,28 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
   const composer = (
     <div className="composer-wrap">
       <ActivityBar engine={engine} chat={chat} />
-      <Composer ready={engine.status === 'ready' || autoReady} busy={chat.busy} hint={engine.status !== 'ready' && autoReady ? 'Auto switch loads the right model when you send.' : hintFor(engine)} hintError={engine.status === 'error'}
-        onSend={(t, a) => { setNotice(''); chat.send(t, a); }} onStop={chat.stop}
+      {cmdNote && (
+        <div className={`cmd-note ${cmdNote.error ? 'error' : ''}`} role="status">
+          <div className="cmd-note-head">
+            <span className="cmd-note-title">{cmdNote.title}</span>
+            <button className="pinned-x" onClick={() => setCmdNote(null)} aria-label="Close"><IconX /></button>
+          </div>
+          {cmdNote.lines.map((l, i) => <div className="cmd-note-line" key={i}>{l}</div>)}
+          {cmdNote.actions && <div className="cmd-note-actions">{cmdNote.actions.map((a) => <button key={a.label} className="btn" onClick={() => { setCmdNote(null); a.run(); }}>{a.label}</button>)}</div>}
+        </div>
+      )}
+      {chat.pinned.length > 0 && (
+        <div className="pinned-strip" aria-label="Skills pinned in this chat">
+          <span className="pinned-label"><IconPin /> Pinned for this chat:</span>
+          {chat.pinned.map((n) => (
+            <span className="pinned-skill" key={n}>/{n}
+              <button className="pinned-x" onClick={() => chat.setPin(n, false)} aria-label={`Unpin ${n}`} data-tip="Unpin"><IconX /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      <Composer ready={engine.status === 'ready' || autoReady || !!engine.idleUnloaded} busy={chat.busy} hint={engine.status !== 'ready' && autoReady ? 'Auto switch loads the right model when you send.' : engine.idleUnloaded ? `${engine.idleUnloaded.name} was unloaded after ${engine.idleUnloaded.minutes} minutes idle. It loads again when you send.` : hintFor(engine)} hintError={engine.status === 'error'}
+        onSend={(t, a) => { setNotice(''); setCmdNote(null); chat.send(t, a); }} onStop={chat.stop} onCommand={onCommand}
         attachments={attachments} onAttachments={setAttachments} notice={notice} placeholder={empty ? 'Type a message' : 'Write a reply'}
         thinking={prefs.prefs.thinking} onThinking={(on) => prefs.set({ thinking: on })}
         styles={allStyles(prefs.prefs)} style={prefs.prefs.style} onStyle={(id) => prefs.set({ style: id })} />
@@ -101,7 +132,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
       onDrop={onDrop}>
-      {dragging && <div className="drop-hint">Drop text files to add them to your message</div>}
+      {dragging && <div className="drop-hint">Drop text files or pictures to add them to your message</div>}
       <header className="topbar">
         {/* Where you are ("Project / chat") at the top left. */}
         <div className="where">
@@ -128,7 +159,8 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
               <MessageView key={m.id} m={m} a={{
                 canAct: engine.status === 'ready' && !chat.busy,
                 onRetry: () => chat.retry(i), onEdit: (t) => chat.edit(i, t), onVersion: (k) => chat.showVersion(i, k), showEnergy: power.price.show,
-                onFiles: chat.answerFiles, onFileSetting: onPrivacy,
+                onFiles: chat.answerFiles, onFileSetting: onPrivacy, onTool: chat.answerTool, pinned: chat.pinned, onPin: chat.setPin,
+                onBranch: m.role === 'assistant' && m.status !== 'streaming' ? () => { chat.branchFrom(i).then(() => onListChanged()); } : undefined,
               }} />
             ))}</div>
           </div>

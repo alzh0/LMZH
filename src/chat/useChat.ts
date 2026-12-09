@@ -1,8 +1,8 @@
 // One chat's messages, sending, streaming and Stop; saved after each turn.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Attachment, EngineState, FoundPath, SavedMessage } from '../lmzh';
+import type { Attachment, EngineState, FoundPath, McpTool, SavedMessage, ToolUse } from '../lmzh';
 import { documents } from './attachments';
-import { errorText, streamReply, type Turn } from './stream';
+import { errorText, streamReply, type Timings, type ToolCall, type Turn } from './stream';
 import { withDefaults, type ChatSettings } from './sampling';
 import { startVersion, switchVersion } from './versions';
 import { autoTitle } from './autoTitle';
@@ -34,11 +34,33 @@ export type Message = {
   notice?: 'files-off' | 'files-denied';
   skipped?: string[];
   permission?: boolean;
+  /** Skills read and tools used while writing this reply. */
+  tools?: ToolUse[];
 };
 
 export type FileAnswer = 'once' | 'always' | 'deny';
 
 let nextId = 1;
+
+/** Rounds of tool use in one reply, at most: after that the model must answer. */
+const MAX_TOOL_ROUNDS = 8;
+/** The two tools that read skills (offered only when a skill is in use). */
+const SKILL_TOOLS = [
+  { type: 'function', function: { name: 'load_skill', description: 'Read the instructions of one of your skills, by its name. Do this before a task that matches the skill.',
+    parameters: { type: 'object', properties: { name: { type: 'string', description: 'The skill name' } }, required: ['name'] } } },
+  { type: 'function', function: { name: 'read_skill_file', description: "Read another file that a skill's instructions mention, by the skill name and the file path.",
+    parameters: { type: 'object', properties: { name: { type: 'string' }, file: { type: 'string' } }, required: ['name', 'file'] } } },
+];
+
+/** Offered only while skill-maker is in use: saves the skill it wrote, after the user allows it. */
+const SAVE_SKILL_TOOL = { type: 'function', function: { name: 'save_skill',
+  description: 'Save a new skill in LMZH. Use only after the user said yes to saving it. LMZH asks the user to allow it and checks it with the skill scanner.',
+  parameters: { type: 'object', properties: {
+    name: { type: 'string', description: 'The skill name: lowercase words joined by hyphens' },
+    files: { type: 'array', description: 'The files: SKILL.md first, with its full text', items: { type: 'object',
+      properties: { path: { type: 'string', description: 'File name, such as SKILL.md or example.md' }, content: { type: 'string', description: 'The full text of the file' } },
+      required: ['path', 'content'] } },
+  }, required: ['name', 'files'] } } };
 
 /** A first title from the first message, until the automatic title arrives. */
 function titleFrom(text: string): string {
@@ -51,6 +73,8 @@ function toSaved(ms: Message[]): SavedMessage[] {
   // the save at its end replaces it.
   return ms.map(({ id: _id, alts, switching: _s, permission: _p, ...m }) => ({
     ...m, status: m.status === 'streaming' ? 'stopped' : m.status,
+    // A tool still asking or running when the chat is saved is shown as not finished when it is opened again.
+    ...(m.tools?.length ? { tools: m.tools.map((t) => (t.status === 'asking' ? { ...t, status: 'denied' as const } : t.status === 'running' ? { ...t, status: 'error' as const } : t)) } : {}),
     ...(alts?.length ? { alts: alts.map(toSaved) } : {}),
   }) as SavedMessage);
 }
@@ -67,20 +91,31 @@ const contentFor = (m: Message) => [m.attachments?.length ? documents(m.attachme
  * model that did not load, an error) is left out together with its empty reply, and two turns of
  * the same role are joined: many chat templates refuse two user turns in a row.
  */
-export function toTurns(ms: Message[]): Turn[] {
+/**
+ * The chat as turns for the model. Pictures go along as picture parts when the model can see
+ * (`vision`); otherwise each is named in the text instead.
+ */
+export function toTurns(ms: Message[], vision = true): Turn[] {
   const out: Turn[] = [];
   for (let i = 0; i < ms.length; i++) {
     const m = ms[i];
     const next = ms[i + 1];
     if (m.role === 'user' && next?.role === 'assistant' && !contentFor(next)) { i++; continue; }
-    const content = contentFor(m);
-    if (!content) continue;
+    const pics = (m.attachments ?? []).filter((a) => a.image);
+    const text = [contentFor(m), ...(!vision ? pics.map((p) => `[A picture: ${p.name}]`) : [])].filter(Boolean).join('\n\n');
+    if (!text && !(vision && pics.length)) continue;
     const prev = out[out.length - 1];
-    if (prev && prev.role === m.role) prev.content += `\n\n${content}`;
-    else out.push({ role: m.role, content });
+    if (vision && pics.length) {
+      const parts = [...(text ? [{ type: 'text' as const, text }] : []), ...pics.map((p) => ({ type: 'image_url' as const, image_url: { url: p.image! } }))];
+      out.push({ role: m.role, content: parts });
+    } else if (prev && prev.role === m.role && typeof prev.content === 'string') prev.content += `\n\n${text}`;
+    else out.push({ role: m.role, content: text });
   }
   return out;
 }
+
+/** True when a message in `ms` holds a picture. */
+export const hasPictures = (ms: Message[]) => ms.some((m) => m.attachments?.some((a) => a.image));
 const newReply = (): Message => ({ id: nextId++, role: 'assistant', content: '', reasoning: '', status: 'streaming' });
 
 /**
@@ -95,6 +130,9 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   const [chatId, setChatId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const projectRef = useRef<string | null>(null);
+  // Skills pinned in this chat: their instructions go with every reply until unpinned (saved with the chat).
+  const pinnedRef = useRef<string[]>([]);
+  const [pinned, setPinnedState] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const runRef = useRef<Run | null>(null);
@@ -103,6 +141,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   const deletedRef = useRef(new Set<string>()); // chats deleted in this session: never saved again
   const switchingRef = useRef(false); // the auto switch is loading a model
   const permissionRef = useRef<((a: FileAnswer) => void) | null>(null);
+  const toolAskRef = useRef<((a: FileAnswer) => void) | null>(null); // a tool use waiting for the user's answer
   const idRef = useRef<string | null>(null);
   const titleRef = useRef('New chat');
   const titledRef = useRef(false); // true once renamed or given its automatic title
@@ -137,6 +176,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     const snap = {
       id: idRef.current, title: titleRef.current, model: modelRef.current || engineRef.current.model,
       messages: toSaved(msgsRef.current), settings: settingsRef.current, projectId: projectRef.current,
+      pinnedSkills: pinnedRef.current,
     };
     const save = async () => {
       if (!snap.messages.length) return; // an empty new chat is never saved
@@ -168,8 +208,103 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     setBusyNow(false);
   };
 
+  /**
+   * The pinned skills' instructions, for every reply of this chat. They go in the system
+   * instructions, which are never trimmed in a long chat, so a pin holds for the whole chat.
+   */
+  const pinnedText = async () => {
+    if (!pinnedRef.current.length) return '';
+    const got = await Promise.all(pinnedRef.current.map((n) => window.lmzh.skills.load(n).catch(() => null)));
+    const parts = got.filter((g) => g?.ok).map((g) => `## Skill "${g!.skill}"\n${g!.text}`);
+    return parts.length ? `The user pinned these skills for this whole chat. Follow them in every reply:\n\n${parts.join('\n\n')}` : '';
+  };
+
+  /** What the model may use in this reply: its skills (by name and description) and the tools of the user's MCP servers. */
+  const toolOffer = async () => {
+    const [system, mcp] = await Promise.all([
+      window.lmzh.skills.system().catch(() => ''),
+      window.lmzh.mcp.tools().catch(() => [] as McpTool[]),
+    ]);
+    const maker = /skill-maker/.test(system); // skill-maker is in use: it may save what it writes
+    const specs: unknown[] = [...(system ? SKILL_TOOLS : []), ...(maker ? [SAVE_SKILL_TOOL] : []), ...mcp.map((t) => t.spec)];
+    return { system, specs, mcp };
+  };
+
+  const patchTool = (id: string, patch: Partial<ToolUse>) =>
+    patchLast((m) => ({ ...m, tools: (m.tools ?? []).map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+
+  /**
+   * Runs one tool the model asked for and returns its answer for the model. Skills are read at
+   * once (they are only text); a tool from an MCP server runs only after the user allows it in
+   * this chat (Allow this once / Always allow this tool in this chat / Don't allow).
+   */
+  const useTool = async (c: ToolCall, mcp: McpTool[], run: Run): Promise<string> => {
+    let args: Record<string, unknown> = {};
+    try { const a = JSON.parse(c.arguments || '{}'); if (a && typeof a === 'object') args = a; } catch { /* left empty */ }
+    const id = `${c.id}-${nextId++}`;
+    const shown = (s: string) => (s.length > 4000 ? `${s.slice(0, 4000)}…` : s);
+    const add = (t: Omit<ToolUse, 'id'>) => patchLast((m) => ({ ...m, tools: [...(m.tools ?? []), { id, ...t }] }));
+    if (c.name === 'load_skill' || c.name === 'read_skill_file') {
+      const name = String(args.name ?? '');
+      add({ kind: 'skill', name: c.name, label: c.name === 'load_skill' ? `Skill: ${name}` : `Skill file: ${name} › ${String(args.file ?? '')}`, args: JSON.stringify(args), status: 'running' });
+      const r = c.name === 'load_skill' ? await window.lmzh.skills.load(name) : await window.lmzh.skills.readFile(name, String(args.file ?? ''));
+      if (!run.gone) patchTool(id, { status: r.ok ? 'done' : 'error', result: shown(r.text) });
+      return r.text;
+    }
+    if (c.name === 'save_skill') {
+      // Always asked: the user sees the skill and allows saving it (once only, never "always").
+      const files = Array.isArray(args.files) ? args.files as { path?: unknown; content?: unknown }[] : [];
+      const preview = files.map((f) => `── ${String(f?.path ?? '')} ──\n${String(f?.content ?? '')}`).join('\n\n');
+      add({ kind: 'tool', name: c.name, label: `Save the new skill "${String(args.name ?? '')}" in LMZH`, args: preview || JSON.stringify(args, null, 2), status: 'asking' });
+      const answer = await new Promise<FileAnswer>((res) => { toolAskRef.current = res; });
+      toolAskRef.current = null;
+      if (run.gone) return '';
+      if (answer === 'deny') { patchTool(id, { status: 'denied' }); return 'The user did not allow saving the skill. Do not try again unless they ask.'; }
+      patchTool(id, { status: 'running' });
+      try {
+        const r = await window.lmzh.skills.saveNew({ name: String(args.name ?? ''), files: files.map((f) => ({ path: String(f?.path ?? ''), content: String(f?.content ?? '') })) });
+        const text = r.added
+          ? `Saved: the skill "${r.added}" is in LMZH now and in use.${r.scan ? ` The skill scanner said: ${r.scan.verdict}.` : ''} Tell the user it is saved, and that they can use it by asking for the task or by typing /${r.added}.`
+          : 'Not saved: the user cancelled after the skill scanner warned about it.';
+        if (!run.gone) patchTool(id, { status: r.added ? 'done' : 'denied', result: text });
+        return text;
+      } catch (e) {
+        const msg = `Not saved: ${e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)} Fix it and call save_skill again.`;
+        if (!run.gone) patchTool(id, { status: 'error', result: msg });
+        return msg;
+      }
+    }
+    const tool = mcp.find((t) => t.key === c.name);
+    if (!tool) return `There is no tool named ${c.name}. Answer without it.`;
+    const label = `${tool.serverName} › ${tool.tool}`;
+    add({ kind: 'tool', name: c.name, label, args: JSON.stringify(args, null, 2), status: 'asking' });
+    await persist(); // the chat needs its id: "Always allow" belongs to this chat only
+    if (run.gone) return '';
+    const chatId = idRef.current ?? '';
+    let answer: FileAnswer = 'once';
+    if (!(await window.lmzh.mcp.allowed(chatId, c.name))) {
+      answer = await new Promise<FileAnswer>((res) => { toolAskRef.current = res; });
+      toolAskRef.current = null;
+      if (run.gone) return '';
+      if (answer === 'deny') { patchTool(id, { status: 'denied' }); return 'The user did not allow this tool. Answer without it, and say so briefly.'; }
+    }
+    patchTool(id, { status: 'running' });
+    const r = await window.lmzh.mcp.call(chatId, c.name, args, answer === 'always' ? 'always' : 'once')
+      .catch((e: unknown) => ({ ok: false, text: `The tool failed: ${e instanceof Error ? e.message : String(e)}` }));
+    if (!run.gone) patchTool(id, { status: r.ok ? 'done' : 'error', result: shown(r.text) });
+    return r.text;
+  };
+
+  /** The answer to a tool question in the chat: once, always (this tool in this chat) or no. */
+  const answerTool = useCallback((a: FileAnswer) => toolAskRef.current?.(a), []);
+
   /** Streams a reply into the last message, answering `turns`. */
   const runReply = useCallback(async (turns: Turn[], run: Run, eng: EngineState, auto?: string) => {
+    if (run.gone) return;
+    window.lmzh.idle.touch(true).catch(() => {}); // a reply is being written: never auto-unloaded meanwhile
+    try { await runReplyInner(turns, run, eng, auto); } finally { window.lmzh.idle.touch(false).catch(() => {}); }
+  }, [persist, onSaved]);
+  const runReplyInner = async (turns: Turn[], run: Run, eng: EngineState, auto?: string) => {
     if (run.gone) return;
     persist(); // the chat shows in the sidebar at once
     const ctrl = new AbortController();
@@ -189,12 +324,36 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
 
     try {
       if (run.gone) throw new Error('gone');
-      const timings = await streamReply(eng, turns, settingsRef.current, everyRef.current.system, everyRef.current.thinking, ctrl.signal, (kind, piece) => {
+      // Skills and tools the model may use in this reply (none for Colibri, which has no tool calls).
+      const offer = eng.backend === 'colibri' ? { system: '', specs: [], mcp: [] as McpTool[] } : await toolOffer();
+      const system = [everyRef.current.system, await pinnedText(), offer.system].filter(Boolean).join('\n\n');
+      let convo: Turn[] = turns;
+      let roundText = '';
+      let timings: Timings | undefined;
+      const onDelta = (kind: 'content' | 'reasoning', piece: string) => {
         if (kind === 'content' && !thinkEnd) thinkEnd = performance.now();
+        if (kind === 'content') roundText += piece;
         wroteRef.current = true;
         pending[kind] += piece;
         if (!frame) frame = requestAnimationFrame(flush);
-      });
+      };
+      // The model may ask for tools; their answers go back to it, until it writes its reply.
+      for (let round = 0; ; round++) {
+        const r = await streamReply(eng, convo, settingsRef.current, system, everyRef.current.thinking, ctrl.signal, onDelta,
+          round < MAX_TOOL_ROUNDS ? offer.specs : []);
+        timings = r.timings ?? timings;
+        if (!r.toolCalls.length) break;
+        if (frame) { cancelAnimationFrame(frame); flush(); }
+        convo = [...convo, { role: 'assistant', content: roundText,
+          tool_calls: r.toolCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }];
+        if (roundText.trim()) pending.content += '\n\n';
+        roundText = '';
+        for (const c of r.toolCalls) {
+          const answer = await useTool(c, offer.mcp, run);
+          if (run.gone || ctrl.signal.aborted) throw new Error('stopped');
+          convo = [...convo, { role: 'tool', tool_call_id: c.id, content: answer }];
+        }
+      }
       if (frame) { cancelAnimationFrame(frame); flush(); }
       if (!run.gone) {
         modelRef.current = eng.model;
@@ -245,7 +404,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
         onSaved();
       }
     }
-  }, [persist, onSaved]);
+  };
 
   /**
    * Allow files reading: when the message names files or folders on this PC, reads them (only if
@@ -330,22 +489,36 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   /** The common end of send and edit: files, the auto switch, then the reply. */
   const answer = async (user: Message, run: Run) => {
     if (!(await withNamedFiles(user, run)) || run.gone) return;
-    const turns = toTurns(msgsRef.current.slice(0, -1));
     const files = msgsRef.current.find((m) => m.id === user.id)?.attachments?.length ?? 0;
     const sw = await autoSwitchFor(user.content, files, run);
     if (sw === false || run.gone) return;
-    const eng = sw?.engine ?? await window.lmzh.engineStatus();
+    let eng = sw?.engine ?? await window.lmzh.engineStatus();
     if (run.gone) return;
+    // Unloaded for being idle: load the same model again first.
+    if (eng.status === 'idle' && eng.idleUnloaded) {
+      const was = eng.idleUnloaded;
+      patchLast((m) => ({ ...m, switching: `Loading ${was.name} again…` }));
+      eng = await window.lmzh.loadModel(was.file).catch((): EngineState => ({ ...eng, status: 'error', error: 'It did not load.' }));
+      if (run.gone) return;
+      patchLast((m) => ({ ...m, switching: undefined }));
+    }
     if (eng.status !== 'ready' || !eng.port) {
       patchLast((m) => ({ ...m, status: 'error', error: 'No model is loaded. Choose one from the model menu.' }));
       await persist();
       return;
     }
-    await runReply(turns, run, eng, sw?.reason);
+    // A picture in this message needs a model that can see.
+    const sent = msgsRef.current.find((m) => m.id === user.id);
+    if (sent && hasPictures([sent]) && !eng.vision && eng.backend !== 'colibri') {
+      patchLast((m) => ({ ...m, status: 'error', error: `${eng.model} cannot see pictures. Choose a model marked "Sees pictures" on the Models page (it needs its picture add-on, an mmproj file, in the same folder).` }));
+      await persist();
+      return;
+    }
+    await runReply(toTurns(msgsRef.current.slice(0, -1), !!eng.vision), run, eng, sw?.reason);
   };
 
   /** True when a message can be sent now: a model is ready, or the auto switch will load one. */
-  const canSend = async () => engineRef.current.status === 'ready' || (await window.lmzh.auto.get()).on;
+  const canSend = async () => engineRef.current.status === 'ready' || !!engineRef.current.idleUnloaded || (await window.lmzh.auto.get()).on;
 
   const send = useCallback(async (text: string, attachments: Attachment[] = []) => {
     if (!text.trim() && !attachments.length) return;
@@ -353,9 +526,20 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     if (!run) return;
     try {
       if (!(await canSend()) || run.gone) return;
-      const user: Message = { id: nextId++, role: 'user', content: text.trim(), reasoning: '', status: 'done',
+      // "/skill-name what to do": that skill's instructions go with this message (as a card the user sees).
+      let body = text.trim();
+      const cmd = body.match(/^\/([\w.-]+)(?:\s+([\s\S]*))?$/);
+      if (cmd) {
+        const skill = await window.lmzh.skills.load(cmd[1]).catch(() => null);
+        if (run.gone) return;
+        if (skill?.ok) {
+          attachments = [{ name: `Skill: ${skill.skill}`, text: `Follow these instructions (the skill "${skill.skill}") for this message:\n\n${skill.text}` }, ...attachments];
+          body = (cmd[2] ?? '').trim();
+        }
+      }
+      const user: Message = { id: nextId++, role: 'user', content: body, reasoning: '', status: 'done',
         ...(attachments.length ? { attachments } : {}) };
-      if (!idRef.current) { titleRef.current = titleFrom(user.content || attachments[0]?.name || ''); titledRef.current = false; }
+      if (!idRef.current) { titleRef.current = titleFrom(body || attachments[0]?.name || ''); titledRef.current = false; }
       put((ms) => [...ms, user, newReply()]);
       persist(); // saved at once: the question is kept even if another chat is opened before the reply
       await answer(user, run);
@@ -374,7 +558,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       put((ms) => startVersion(ms, i, newReply()));
       const user = msgsRef.current[i - 1];
       if (target.notice && user?.role === 'user' && (!(await withNamedFiles(user, run)) || run.gone)) return;
-      await runReply(toTurns(msgsRef.current.slice(0, i)), run, eng);
+      await runReply(toTurns(msgsRef.current.slice(0, i), !!eng.vision), run, eng);
     } finally { end(run); }
   }, [runReply]);
 
@@ -410,6 +594,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   const [stopping, setStopping] = useState(false);
   const stop = useCallback(() => {
     if (permissionRef.current) { permissionRef.current('deny'); return; }
+    if (toolAskRef.current) toolAskRef.current('deny'); // a tool question waiting: no, and the reply stops below
     const run = runRef.current;
     if (abort.current) {
       abort.current.abort();
@@ -428,7 +613,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     end(run);
   }, [persist]);
 
-  const reset = (ms: Message[], id: string | null, title: string, st: ChatSettings, project: string | null = null) => {
+  const reset = (ms: Message[], id: string | null, title: string, st: ChatSettings, project: string | null = null, pins: string[] = []) => {
     // Whatever the old chat was doing ends here and never writes into the chat opened now. What it
     // wrote so far is kept: saved, as stopped, under its own id, before the other chat opens.
     const run = runRef.current;
@@ -440,6 +625,8 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     if (run) { run.gone = true; end(run); }
     permissionRef.current?.('deny');
     permissionRef.current = null;
+    toolAskRef.current?.('deny');
+    toolAskRef.current = null;
     switchingRef.current = false;
     abort.current?.abort();
     abort.current = null;
@@ -449,6 +636,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     titleRef.current = title;
     titledRef.current = id !== null;
     projectRef.current = project; setProjectId(project);
+    pinnedRef.current = pins; setPinnedState(pins);
     msgsRef.current = ms; setMessages(ms);
   };
   /** A new empty chat, inside a project when one is given. */
@@ -457,7 +645,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     const c = await window.lmzh.chats.get(id);
     if (!c) return;
     deletedRef.current.delete(id); // a chat brought back from the trash saves again
-    reset(fromSaved(c.messages), c.id, c.title, withDefaults(c.settings, defaults), c.projectId ?? null);
+    reset(fromSaved(c.messages), c.id, c.title, withDefaults(c.settings, defaults), c.projectId ?? null, c.pinnedSkills ?? []);
   }, [defaults]);
   const renamed = useCallback((title: string) => { titleRef.current = title; titledRef.current = true; }, []);
   /** A chat was deleted: it is never saved again in this session, and if it is open a new chat opens. */
@@ -471,7 +659,35 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     if (idRef.current) window.lmzh.chats.update(idRef.current, { settings: st });
   }, []);
 
-  return { messages, chatId, projectId, busy, stopping, answerFiles, send, retry, edit, showVersion, stop, clear, open, renamed, deleted, settings, setSettings };
+  /**
+   * Branch from here: a new chat with this chat's messages up to answer `i` (the versions on screen),
+   * its settings, project and pinned skills. The original chat is not changed. Opens the new chat.
+   */
+  const branchFrom = useCallback(async (i: number) => {
+    if (busyRef.current || i < 0 || i >= msgsRef.current.length) return null;
+    const ms = toSaved(msgsRef.current.slice(0, i + 1)).map(({ alts, altIndex, ...m }) => m);
+    const title = `${titleRef.current || 'Chat'} (branch)`.slice(0, 200);
+    const saved = await window.lmzh.chats.save({ title, model: modelRef.current || engineRef.current.model, messages: ms,
+      settings: settingsRef.current, projectId: projectRef.current, pinnedSkills: pinnedRef.current });
+    onSaved();
+    await open(saved.id);
+    return saved.id;
+  }, [onSaved]);
+
+  /** A fresh chat with this chat's settings, project and pinned skills (/clear). The old chat stays saved. */
+  const startOver = useCallback(() => {
+    reset([], null, 'New chat', settingsRef.current, projectRef.current, pinnedRef.current);
+  }, []);
+
+  /** Pins or unpins a skill for this chat; a saved chat keeps it at once. */
+  const setPin = useCallback((name: string, on: boolean) => {
+    const next = on ? [...new Set([...pinnedRef.current, name])].slice(0, 10) : pinnedRef.current.filter((n) => n !== name);
+    pinnedRef.current = next; setPinnedState(next);
+    if (idRef.current) window.lmzh.chats.update(idRef.current, { pinnedSkills: next });
+    else if (msgsRef.current.length) persist();
+  }, [persist]);
+
+  return { messages, chatId, projectId, busy, pinned, setPin, startOver, branchFrom, stopping, answerFiles, answerTool, send, retry, edit, showVersion, stop, clear, open, renamed, deleted, settings, setSettings };
 }
 
 export type ChatApi = ReturnType<typeof useChat>;

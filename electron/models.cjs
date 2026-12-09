@@ -32,6 +32,19 @@ function details(file) {
   return { size: st.size, info };
 }
 
+/**
+ * The picture add-on (mmproj) that lets a model see images: an mmproj .gguf in the model's own folder.
+ * With several, the full-precision one is preferred (F16, then BF16, then Q8, then any).
+ */
+function visionFor(file) {
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(file)).filter((n) => /mmproj.*\.gguf$/i.test(n)); } catch { return ''; }
+  if (!names.length) return '';
+  const rank = (n) => (/f16/i.test(n) && !/bf16/i.test(n) ? 0 : /bf16/i.test(n) ? 1 : /q8/i.test(n) ? 2 : 3);
+  names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return path.join(path.dirname(file), names[0]);
+}
+
 /** Every model in the folders, with its saved load settings. */
 function list(settings) {
   const seen = new Set();
@@ -48,6 +61,7 @@ function list(settings) {
         file, folder, size, quant: quantOf(base),
         name: info?.name || base.replace(/\.gguf$/i, ''),
         info,
+        vision: visionFor(file),
         load: settings.models[file] || null,
       });
     }
@@ -55,4 +69,4 @@ function list(settings) {
   return models.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-module.exports = { list };
+module.exports = { list, visionFor };

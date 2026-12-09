@@ -25,6 +25,44 @@ contextBridge.exposeInMainWorld('lmzh', {
   recordSpeed: ask('speeds:record'),
   checkFit: ask('fit:check'),
   files: { status: ask('files:status'), set: ask('files:set'), find: ask('files:find'), allowed: ask('files:allowed'), read: ask('files:read'), forget: ask('files:forget') },
+  skills: {
+    status: ask('skills:status'), set: ask('skills:set'), add: ask('skills:add'), remove: ask('skills:remove'),
+    load: ask('skills:load'), readFile: ask('skills:readFile'), system: ask('skills:system'), saveNew: ask('skills:saveNew'),
+  },
+  scanner: { status: ask('scanner:status'), set: ask('scanner:set') },
+  spill: { get: ask('spill:get'), set: ask('spill:set') },
+  idle: { get: ask('idle:get'), set: ask('idle:set'), touch: ask('idle:touch') },
+  hub: { status: ask('hub:status'), set: ask('hub:set'), browse: ask('hub:browse'), install: ask('hub:install'), sharePreset: ask('hub:sharePreset') },
+  slots: {
+    list: ask('slots:list'), load: ask('slots:load'), unload: ask('slots:unload'),
+    onChange: (fn) => {
+      const h = (_e, list) => fn(list);
+      ipcRenderer.on('slots:update', h);
+      return () => ipcRenderer.removeListener('slots:update', h);
+    },
+  },
+  report: {
+    snapshot: ask('report:snapshot'), compose: ask('report:compose'), copy: ask('report:copy'),
+    save: ask('report:save'), github: ask('report:github'),
+  },
+  engines: {
+    status: ask('engines:status'), set: ask('engines:set'), download: ask('engines:download'),
+    cancel: ask('engines:cancel'), remove: ask('engines:remove'),
+    onProgress: (fn) => {
+      const h = (_e, job) => fn(job);
+      ipcRenderer.on('engines:update', h);
+      return () => ipcRenderer.removeListener('engines:update', h);
+    },
+  },
+  mcp: {
+    status: ask('mcp:status'), add: ask('mcp:add'), remove: ask('mcp:remove'), set: ask('mcp:set'),
+    tools: ask('mcp:tools'), allowed: ask('mcp:allowed'), call: ask('mcp:call'),
+    onChange: (fn) => {
+      const h = (_e, st) => fn(st);
+      ipcRenderer.on('mcp:update', h);
+      return () => ipcRenderer.removeListener('mcp:update', h);
+    },
+  },
   discover: {
     search: ask('discover:search'), query: ask('discover:query'), files: ask('discover:files'), download: ask('discover:download'),
     cancel: ask('discover:cancel'), jobs: ask('discover:jobs'),
@@ -47,6 +85,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   },
   desktop: { status: ask('desktop:status'), set: ask('desktop:set') },
   exportData: ask('data:export'),
+  exportChat: ask('chats:export'),
   colibri: {
     info: ask('colibri:info'), pickFolder: ask('colibri:pickFolder'), importGguf: ask('colibri:import'),
     plan: ask('colibri:plan'), tune: ask('colibri:tune'), start: ask('colibri:start'), stop: ask('colibri:stop'),

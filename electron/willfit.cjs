@@ -68,7 +68,31 @@ function secondsPerToken({ weights, cardWeights, share, moe, gpuGBs, ramGBs }) {
  * `hw` from hardware.specs(); `freeRamMB` now. Returns
  * { level: 'fits' | 'partly' | 'slow' | 'no', cardBytes, systemBytes, needBytes, tokensPerSec, measured }.
  */
-function estimate(size, info, load, hw, freeRamMB, measuredTps = 0, calibration = 1) {
+const CONTEXT_STEPS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
+
+/**
+ * The longest context (from the usual steps) whose model and conversation memory fit on the
+ * graphics card alone, with the given conversation-memory type; capped at what the model was
+ * trained for. 0 when even the shortest does not fit (or there is no graphics card).
+ */
+function maxContext(size, info, kvCache, hw) {
+  const cardMB = hw?.gpu?.totalMB || 0;
+  if (!cardMB || !info?.layers) return 0;
+  const room = Math.max(0, (cardMB - CARD_KEEP_MB) * 1048576);
+  const limit = info.trainedContext > 0 ? info.trainedContext : 262144;
+  let best = 0;
+  for (const context of CONTEXT_STEPS) {
+    if (context > limit) break;
+    if (size + kvBytes(info, { context, kvCache: kvCache || 'f16' }) + 0.6 * GIB <= room) best = context;
+  }
+  return best;
+}
+
+/**
+ * `spill` is the "Allow spilling to RAM" setting: when off, a model that does not fit on the
+ * graphics card alone is 'no' (with `needsSpill`), since LMZH will not put any of it in system memory.
+ */
+function estimate(size, info, load, hw, freeRamMB, measuredTps = 0, calibration = 1, spill = true) {
   const cardMB = hw?.gpu?.totalMB || 0;
   const kv = kvBytes(info, load || { context: 4096, kvCache: 'f16' });
   const need = size + kv + 0.6 * GIB;
@@ -86,9 +110,12 @@ function estimate(size, info, load, hw, freeRamMB, measuredTps = 0, calibration 
   const tokensPerSec = measuredTps > 0 ? measuredTps : raw * calibration;
   const ramFree = Math.max(0, (freeRamMB - RAM_KEEP_MB) * 1048576);
   let level = 'fits';
+  const needsSpill = !spill && cardMB > 0 && system > 0.25 * GIB;
   if (system > ramFree && freeRamMB > 0) level = 'no';
+  else if (needsSpill) level = 'no';
   else if (system > 0.5 * GIB) level = tokensPerSec < 8 ? 'slow' : 'partly';
-  return { level, needBytes: need, cardBytes: card, systemBytes: system, tokensPerSec, measured: measuredTps > 0 };
+  return { level, needBytes: need, cardBytes: card, systemBytes: system, tokensPerSec, measured: measuredTps > 0,
+    needsSpill, maxContext: maxContext(size, info, load?.kvCache, hw) };
 }
 
 /**
@@ -102,4 +129,4 @@ function calibrate(pairs) {
   return Math.min(1.4, Math.max(0.6, mid));
 }
 
-module.exports = { estimate, calibrate, activeShare, kvBytes, secondsPerToken };
+module.exports = { estimate, calibrate, activeShare, kvBytes, secondsPerToken, maxContext, CONTEXT_STEPS };

@@ -19,6 +19,24 @@ app.setPath('userData', process.env.LMZH_SELFTEST
   ? path.join(process.env.LMZH_SELFTEST, 'userdata')
   : paths.dataDir());
 
+// Linux: spell checking with the English dictionary that ships with LMZH. Chromium looks in
+// <data>/Dictionaries before it would download one, so it finds this copy and never goes online.
+// (Windows uses its own spell checker; LMZH keeps spell checking off there.)
+const LINUX_SPELL = process.platform === 'linux';
+const DICTIONARY = 'en-US-10-2.bdic';
+const fsSync = require('node:fs');
+if (LINUX_SPELL) {
+  try {
+    const from = path.join(paths.packaged() ? process.resourcesPath : path.join(__dirname, '..'), 'dictionaries', DICTIONARY);
+    const dir = path.join(app.getPath('userData'), 'Dictionaries');
+    const to = path.join(dir, DICTIONARY);
+    if (fsSync.existsSync(from) && (!fsSync.existsSync(to) || fsSync.statSync(to).size !== fsSync.statSync(from).size)) {
+      fsSync.mkdirSync(dir, { recursive: true });
+      fsSync.copyFileSync(from, to);
+    }
+  } catch { /* no spell checking then; never a download */ }
+}
+
 // Chromium's own background calls (component updates, pings, prefetch) are off.
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
@@ -60,7 +78,16 @@ function lockDown(ses) {
   });
   ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
-  ses.setSpellCheckerEnabled(false); // it downloads dictionaries
+  // On Linux, Chromium would fetch a spelling dictionary from Google, outside the request guard
+  // above. Its address points at this PC (nothing listens there), and the English dictionary that
+  // ships with LMZH is already in place, so nothing is ever fetched.
+  if (LINUX_SPELL) {
+    ses.setSpellCheckerDictionaryDownloadURL('http://127.0.0.1:9/');
+    try { ses.setSpellCheckerLanguages(['en-US']); } catch { /* no dictionary: no spell checking */ }
+    ses.setSpellCheckerEnabled(true);
+  } else {
+    ses.setSpellCheckerEnabled(false);
+  }
 }
 
 function createWindow({ show = true } = {}) {
@@ -68,12 +95,12 @@ function createWindow({ show = true } = {}) {
     width: 1280, height: 820, minWidth: 720, minHeight: 500,
     show, paintWhenInitiallyHidden: true,
     // The window's colour before the page paints: Windows' dark or light, so a dark start never flashes light.
-    title: 'LMZH', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1a1c' : '#f6f2ea',
+    title: 'LM Manager LMZH', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1a1c' : '#f6f2ea',
     icon: require('./icon.cjs').appIcon(256), // logo B, the LZ ribbon (window and taskbar)
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
-      webviewTag: false, spellcheck: false,
+      webviewTag: false, spellcheck: LINUX_SPELL,
       backgroundThrottling: show, // the hidden self-test window keeps drawing
     },
   });
@@ -89,14 +116,16 @@ app.whenReady().then(async () => {
   lockDown(session.defaultSession);
   serveAppFiles();
   ipc.wire();
+  require('./engines.cjs').refresh().catch(() => {}); // which engine runs models on this hardware
   if (process.env.LMZH_SELFTEST) {
     await require('./selftest.cjs').run({ createWindow, blocked, outDir: process.env.LMZH_SELFTEST, engine, ipc });
     return;
   }
   ipc.loadStartModel();
   createWindow();
+  require('./mcp.cjs').startAll(); // the tool servers the user added (none at first)
   desktop.start();
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { engine.stop(); require('./colibri.cjs').stop(); require('./apiServer.cjs').stop(); require('./helper.cjs').stop(); });
+app.on('will-quit', () => { engine.stop(); require('./slots.cjs').unloadAll(); require('./colibri.cjs').stop(); require('./apiServer.cjs').stop(); require('./helper.cjs').stop(); require('./mcp.cjs').stopAll(); });

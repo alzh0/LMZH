@@ -26,12 +26,24 @@ const run = (cmd, args, ms) => new Promise((resolve) => {
   execFile(cmd, args, { windowsHide: true, timeout: ms, maxBuffer: 8 * 1024 * 1024 }, (err, out) => resolve(err ? '' : String(out)));
 });
 
-/** Every process LMZH started (its window, helpers, engines), from Windows' process list. */
-async function processTree(rootPid = process.pid) {
+/** The system's process list: [{ pid, parent, name, born }] (born: a start time, larger is later). */
+async function processRows() {
+  if (process.platform !== 'win32') {
+    // ps: seconds since each process started, so "born" is now minus that.
+    const out = await run('ps', ['-eo', 'pid=,ppid=,etimes=,comm='], 15000);
+    const now = Math.floor(Date.now() / 1000);
+    return out.split(/\r?\n/).map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
+      .map(([, pid, parent, age, name]) => ({ pid: Number(pid), parent: Number(parent), name, born: now - Number(age) }));
+  }
   const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|$(if ($_.CreationDate) { $_.CreationDate.Ticks } else { 0 })" }'], 15000);
-  const rows = out.split(/\r?\n/).map((l) => l.trim().split('|')).filter((r) => r.length === 4)
+  return out.split(/\r?\n/).map((l) => l.trim().split('|')).filter((r) => r.length === 4)
     .map(([pid, parent, name, born]) => ({ pid: Number(pid), parent: Number(parent), name, born: Number(born) || 0 }));
+}
+
+/** Every process LMZH started (its window, helpers, engines), from the system's process list. */
+async function processTree(rootPid = process.pid) {
+  const rows = await processRows();
   const bornOf = new Map(rows.map((r) => [r.pid, r.born]));
   const mine = new Map([[rootPid, rows.find((r) => r.pid === rootPid)?.name || 'LMZH']]);
   for (let grew = true; grew;) {
@@ -78,13 +90,33 @@ function parseNetstat(text) {
   return list;
 }
 
+/**
+ * Parses Linux's `ss -tunapH` into the same connections as parseNetstat, e.g.
+ * "tcp ESTAB 0 0 127.0.0.1:41234 127.0.0.1:8080 users:(("llama-server",pid=123,fd=4))".
+ */
+function parseSs(text) {
+  const list = [];
+  for (const line of text.split(/\r?\n/)) {
+    const p = line.trim().split(/\s+/);
+    if (p.length < 6 || !/^(tcp|udp)$/i.test(p[0])) continue;
+    const [proto, state, , , local, remote] = p;
+    const pid = Number((line.match(/pid=(\d+)/) || [])[1]) || 0;
+    const listening = /^(LISTEN|UNCONN)$/i.test(state);
+    let where = 'this-pc';
+    if (listening) where = isLoopback(hostOf(local)) ? 'this-pc' : 'open';
+    else if (!isLoopback(hostOf(remote)) && !isAny(hostOf(remote))) where = 'outside';
+    list.push({ proto: proto.toUpperCase(), local, remote, state: listening ? 'LISTENING' : state, pid, where });
+  }
+  return list;
+}
+
 let treeCache = { at: 0, tree: null };
 
 /** LMZH's own open connections now. `fresh` reads the process list again (else at most every 10 s). */
 async function connections(fresh = false) {
   if (fresh || !treeCache.tree || Date.now() - treeCache.at > 10000) treeCache = { at: Date.now(), tree: await processTree() };
   const tree = treeCache.tree;
-  const all = parseNetstat(await run('netstat.exe', ['-ano'], 10000));
+  const all = process.platform === 'win32' ? parseNetstat(await run('netstat.exe', ['-ano'], 10000)) : parseSs(await run('ss', ['-tunapH'], 10000));
   const mine = all.filter((c) => tree.has(c.pid)).map((c) => ({ ...c, process: tree.get(c.pid) }));
   return { processes: [...tree.entries()].map(([pid, name]) => ({ pid, name })), connections: mine };
 }
@@ -110,4 +142,4 @@ async function check(internetOn) {
   };
 }
 
-module.exports = { record, live, check, parseNetstat, processTree };
+module.exports = { record, live, check, parseNetstat, parseSs, processTree };

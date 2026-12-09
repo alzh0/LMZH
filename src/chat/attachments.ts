@@ -16,10 +16,28 @@ export function pastedAttachment(text: string): Attachment {
 }
 
 /** Reads dropped files; anything too big or not text is skipped with a reason. */
+const IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const IMAGE_LIMIT = 10 * 1024 * 1024;
+
+/** A picture file as an attachment (a data: URL), for models that can see. */
+function readImage(f: File): Promise<Attachment> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve({ name: f.name || 'Pasted picture.png', text: '', image: String(r.result) });
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(f);
+  });
+}
+
 export async function readDropped(files: FileList | File[]): Promise<{ added: Attachment[]; skipped: string[] }> {
   const added: Attachment[] = [];
   const skipped: string[] = [];
   for (const f of Array.from(files)) {
+    if (IMAGE.test(f.name) || /^image\/(png|jpeg|webp|gif|bmp)$/.test(f.type)) {
+      if (f.size > IMAGE_LIMIT) { skipped.push(`${f.name} (pictures up to 10 MB)`); continue; }
+      added.push(await readImage(f));
+      continue;
+    }
     if (f.size > FILE_LIMIT) { skipped.push(`${f.name} (over 1 MB)`); continue; }
     const bytes = new Uint8Array(await f.arrayBuffer());
     const text = new TextDecoder('utf-8').decode(bytes);
@@ -31,7 +49,13 @@ export async function readDropped(files: FileList | File[]): Promise<{ added: At
 
 /** The documents block put before a message (and used for a project's files). */
 export function documents(list: Attachment[]): string {
-  return list.map((a) => `<document name="${a.name.replace(/"/g, "'")}">\n${a.text}\n</document>`).join('\n\n');
+  return list.filter((a) => !a.image).map((a) => `<document name="${a.name.replace(/"/g, "'")}">\n${a.text}\n</document>`).join('\n\n');
+}
+
+/** The size of an attachment: its text, or its picture. */
+export function attachmentSize(a: Attachment): string {
+  if (a.image) { const kb = (a.image.length * 0.75) / 1024; return kb < 1024 ? `${Math.round(kb)} KB` : `${(kb / 1024).toFixed(1)} MB`; }
+  return sizeLabel(a.text);
 }
 
 export function sizeLabel(text: string): string {

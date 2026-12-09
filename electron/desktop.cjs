@@ -37,7 +37,7 @@ function newChat() {
 function makeTray() {
   if (TEST || tray) return;
   tray = new Tray(trayImage());
-  tray.setToolTip('LMZH');
+  tray.setToolTip('LM Manager LMZH');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open LMZH', click: () => show() },
     { label: 'New chat', click: newChat },

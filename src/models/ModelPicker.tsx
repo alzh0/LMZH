@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useExtras } from './useExtras';
 import { useMenuKeys } from '../components/menuKeys';
 import type { EngineState } from '../lmzh';
 import { IconChevron } from '../components/Icons';
@@ -27,6 +28,7 @@ export function ModelPicker({ engine, api, onManage, onSettings }: Props) {
   useMenuKeys(box, open, useCallback(() => setOpen(false), []));
 
   const label = engine.model || 'No model loaded';
+  const extras = useExtras();
   const pick = (file: string) => { setOpen(false); if (file !== engine.file || engine.status !== 'ready') window.lmzh.loadModel(file); };
 
   return (
@@ -41,7 +43,7 @@ export function ModelPicker({ engine, api, onManage, onSettings }: Props) {
         <div className="menu" role="menu">
           {api.models.map((m) => (
             <button key={m.file} className={`menu-item ${m.file === engine.file ? 'current' : ''}`} onClick={() => pick(m.file)}>
-              <span className="menu-title">{m.name}</span>
+              <span className="menu-title">{m.name}{extras.some((x) => x.file === m.file && x.status === 'ready') && <span className="loaded-tag">loaded</span>}</span>
               <span className="menu-sub">{m.fit && <span className={`fit-dot ${m.fit.level}`} />}{[m.info?.sizeLabel, m.quant, gb(m.size), m.fit && speedText(m.fit)].filter(Boolean).join(' · ')}</span>
             </button>
           ))}

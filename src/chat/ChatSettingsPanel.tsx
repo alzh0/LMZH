@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { DEFAULT_SETTINGS, type ChatSettings } from './sampling';
+import { DEFAULT_SETTINGS, parsedSchema, type ChatSettings } from './sampling';
+import { Select } from '../components/Select';
 import { IconX } from '../components/Icons';
 
 type Props = {
@@ -10,7 +11,7 @@ type Props = {
   onClose: () => void;
 };
 
-type Num = { key: keyof Omit<ChatSettings, 'systemPrompt'>; label: string; help: string; min: number; max: number; step: number; show?: (v: number) => string };
+type Num = { key: 'temperature' | 'topP' | 'topK' | 'repeatPenalty' | 'maxTokens'; label: string; help: string; min: number; max: number; step: number; show?: (v: number) => string };
 
 const NUMBERS: Num[] = [
   { key: 'temperature', label: 'Temperature', help: 'Higher is more creative, lower is more focused. Thinking models can think in circles below about 0.3.', min: 0, max: 2, step: 0.05 },
@@ -62,8 +63,29 @@ export function ChatSettingsPanel({ settings, onChange, onSaveDefault, onSavePre
         );
       })}
 
+      <div className="setting">
+        <span className="setting-name">Answer format <span className="faint">(advanced)</span></span>
+        <Select label="Answer format" value={settings.answerFormat ?? 'text'} onChange={(v) => set({ answerFormat: v })}
+          options={[{ value: 'text', label: 'Normal text' }, { value: 'json', label: 'JSON (any)' }, { value: 'schema', label: 'JSON following a schema' }]} />
+        <span className="faint small">
+          {(settings.answerFormat ?? 'text') === 'text'
+            ? 'Choose JSON when other programs will read the answers.'
+            : 'The model can only write valid JSON. Skills and tools are not offered meanwhile.'}
+        </span>
+        {settings.answerFormat === 'schema' && (
+          <>
+            <textarea className="prompt-box mono" rows={7} value={settings.jsonSchema ?? ''} spellCheck={false}
+              placeholder={'{\n  "type": "object",\n  "properties": { "name": { "type": "string" }, "age": { "type": "integer" } },\n  "required": ["name", "age"]\n}'}
+              onChange={(e) => set({ jsonSchema: e.target.value })} />
+            <span className={`small ${settings.jsonSchema?.trim() && !parsedSchema(settings) ? 'error-text' : 'faint'}`}>
+              {settings.jsonSchema?.trim() && !parsedSchema(settings) ? 'This is not valid JSON yet: any JSON is used until it is.' : 'A JSON Schema: the answer always matches it.'}
+            </span>
+          </>
+        )}
+      </div>
+
       <div className="panel-actions">
-        <button className="btn" onClick={() => onChange({ ...DEFAULT_SETTINGS, systemPrompt: settings.systemPrompt })}>Reset sliders</button>
+        <button className="btn" onClick={() => onChange({ ...DEFAULT_SETTINGS, systemPrompt: settings.systemPrompt, answerFormat: settings.answerFormat ?? 'text', jsonSchema: settings.jsonSchema ?? '' })}>Reset sliders</button>
         <button className="btn" onClick={async () => { await onSaveDefault(settings); setSaved(true); setTimeout(() => setSaved(false), 1600); }}>
           {saved ? 'Saved' : 'Use for new chats'}
         </button>

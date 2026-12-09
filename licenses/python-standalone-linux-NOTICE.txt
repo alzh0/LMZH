@@ -1,0 +1,27 @@
+Linux build only: the Python that runs the skill scanner
+
+LMZH for Linux ships a standalone build of Python 3.13 from the python-build-standalone project
+(https://github.com/astral-sh/python-build-standalone). Python itself is under the Python Software
+Foundation License (python-3.13-linux-LICENSE.txt). The build contains these libraries, each under
+its own license:
+
+- OpenSSL 3: Apache License 2.0 (the full text is in nvidia-skillspector-LICENSE.txt, which uses
+  the same license)
+- libffi: MIT License, Copyright (c) 1996-2024 Anthony Green, Red Hat, Inc and others
+- zlib: zlib License, Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+- bzip2: bzip2 License (BSD-style), Copyright (C) 1996-2019 Julian R Seward
+- XZ Utils (liblzma): BSD Zero Clause License
+- SQLite: public domain
+- ncurses: MIT-style (X11) License, Copyright 2018-2024 Thomas E. Dickey, Copyright 1998-2017
+  Free Software Foundation, Inc.
+- mpdecimal: BSD 2-Clause License, Copyright (c) 2008-2024 Stefan Krah
+- libuuid (util-linux): BSD 3-Clause License
+- Expat: MIT License, Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper,
+  Copyright (c) 2001-2024 Expat maintainers
+
+The Tcl/Tk parts of that build are not shipped. Each library's full license text is published with
+its source and in the python-build-standalone distribution.
+
+Linux build only: the OpenMP runtime (libgomp.so.1) next to the llama.cpp engines comes from GCC,
+under the GNU General Public License version 3 with the GCC Runtime Library Exception, which allows
+shipping it with programs under any license (gcc-runtime-libgomp-copyright.txt).
