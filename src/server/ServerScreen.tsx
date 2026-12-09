@@ -36,21 +36,34 @@ export function ServerScreen({ engine }: { engine: EngineState }) {
   const { st, log, setSt } = useServer();
   const [port, setPort] = useState('');
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => { if (st && !port) setPort(String(st.port)); }, [st, port]);
   if (!st) return <div className="page"><h2>Local server</h2></div>;
 
   const base = `http://127.0.0.1:${st.running && st.activePort ? st.activePort : st.port}/v1`;
   const configure = async (p: Parameters<typeof window.lmzh.server.configure>[0]) => {
+    if (busy) return;
+    setBusy(true);
     setErr('');
-    try { setSt(await window.lmzh.server.configure(p)); } catch (e) { setErr(String((e as Error).message).replace(/^.*Error: /, '')); }
+    try { setSt(await window.lmzh.server.configure(p)); } catch (e) {
+      setErr(String((e as Error).message).replace(/^.*Error: /, ''));
+      setPort(String(st.port)); // the port it really uses
+    } finally { setBusy(false); }
+  };
+  const startStop = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErr('');
+    try { setSt(await (st.running ? window.lmzh.server.stop() : window.lmzh.server.start())); } catch (e) {
+      setErr(String((e as Error).message).replace(/^.*Error: /, ''));
+    } finally { setBusy(false); }
   };
 
   return (
     <div className="page wide">
       <div className="page-head">
         <h2>Local server</h2>
-        <button className={`btn ${st.running ? '' : 'primary'}`}
-          onClick={() => (st.running ? window.lmzh.server.stop() : window.lmzh.server.start()).then(setSt)}>
+        <button className={`btn ${st.running ? '' : 'primary'}`} disabled={busy} onClick={startStop}>
           {st.running ? 'Stop server' : 'Start server'}
         </button>
       </div>
@@ -65,7 +78,9 @@ export function ServerScreen({ engine }: { engine: EngineState }) {
           <div>
             <div className="row-title"><span className={`dot ${st.running ? 'ready' : ''}`} /> {st.running ? 'Running' : 'Stopped'}</div>
             <div className="row-sub">
-              {engine.status === 'ready' ? `Serving ${engine.model}` : 'No model loaded: requests will be told to load one first.'}
+              {engine.status === 'ready' ? `Serving ${engine.model}`
+                : engine.idleUnloaded ? `${engine.idleUnloaded.name} was unloaded after being idle: the next request loads it again.`
+                  : 'No model loaded: requests will be told to load one first.'}
             </div>
           </div>
           <label className="port">
@@ -83,14 +98,14 @@ export function ServerScreen({ engine }: { engine: EngineState }) {
             <div className="row-title">Require the key</div>
             <div className="row-sub">Programs must send this key. Recommended.</div>
           </div>
-          <button className={`toggle ${st.requireKey ? 'on' : ''}`} role="switch" aria-checked={st.requireKey}
+          <button className={`toggle ${st.requireKey ? 'on' : ''}`} role="switch" aria-checked={st.requireKey} aria-label="Require the API key"
             onClick={() => configure({ requireKey: !st.requireKey })}><span /></button>
         </div>
         {st.requireKey && (
           <>
             <CopyField label="Key" value={st.key} secret />
             <div className="row"><div className="row-sub">Make a new key if you shared this one by mistake. Programs using the old key will stop working.</div>
-              <button className="btn" onClick={() => configure({ newKey: true })}>New key</button></div>
+              <button className="btn" disabled={busy} onClick={() => configure({ newKey: true })}>New key</button></div>
           </>
         )}
         <div className="row">
@@ -98,7 +113,7 @@ export function ServerScreen({ engine }: { engine: EngineState }) {
             <div className="row-title">Start with LMZH</div>
             <div className="row-sub">Turn the server on whenever LMZH opens.</div>
           </div>
-          <button className={`toggle ${st.autoStart ? 'on' : ''}`} role="switch" aria-checked={st.autoStart}
+          <button className={`toggle ${st.autoStart ? 'on' : ''}`} role="switch" aria-checked={st.autoStart} aria-label="Start with LMZH"
             onClick={() => configure({ autoStart: !st.autoStart })}><span /></button>
         </div>
       </section>

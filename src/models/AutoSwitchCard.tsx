@@ -55,7 +55,7 @@ export function AutoSwitchCard({ Switch }: { Switch: (p: { on: boolean; label: s
     } else set({ on: v });
   };
   return (
-    <div className="card">
+    <div className="card" id="setting-auto-switch">
       <div className="row">
         <div>
           <div className="row-title">Auto model switch</div>

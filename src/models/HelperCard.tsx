@@ -1,4 +1,4 @@
-// The built-in helper AI: a tiny model on the processor (off by default). It writes chat titles,
+// The built-in helper AI: a tiny model on the processor (on by default, can be turned off). It writes chat titles,
 // helps the auto switch judge messages and explains app words in plain language.
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import type { HelperStatus } from '../lmzh';
@@ -33,16 +33,17 @@ export function helperSub(h: HelperStatus): string {
   return 'On: runs on the processor, not the graphics card';
 }
 
-export function HelperCard({ Switch }: { Switch: (p: { on: boolean; label: string; onChange: (v: boolean) => void }) => ReactElement }) {
+export function HelperCard({ Switch }: { Switch: (p: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) => ReactElement }) {
   const { helper, set } = useHelper();
   const [term, setTerm] = useState('');
   const [answer, setAnswer] = useState('');
   const [asking, setAsking] = useState(false);
   const explain = async () => {
-    if (!term.trim()) return;
+    if (!term.trim() || asking) return;
     setAsking(true); setAnswer('');
-    setAnswer((await window.lmzh.helper.explain(term.trim())) || 'The helper could not answer just now. Try again in a moment.');
-    setAsking(false);
+    try {
+      setAnswer((await window.lmzh.helper.explain(term.trim())) || 'The helper could not answer just now. Try again in a moment.');
+    } catch { setAnswer('The helper could not answer just now. Try again in a moment.'); } finally { setAsking(false); }
   };
   return (
     <div className="card">
@@ -53,7 +54,7 @@ export function HelperCard({ Switch }: { Switch: (p: { on: boolean; label: strin
             all the graphics memory. When on, it writes chat titles, helps the auto switch judge messages and explains app words.
             {' '}{helperSub(helper)}.</div>
         </div>
-        <Switch on={helper.on} label="Helper AI" onChange={(v) => { if (helper.installed) set(v); }} />
+        <Switch on={helper.on} disabled={!helper.installed} label="Helper AI" onChange={(v) => { if (helper.installed) set(v); }} />
       </div>
       {helper.on && helper.installed && (
         <div className="setting">

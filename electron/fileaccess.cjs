@@ -2,6 +2,7 @@
 // read it and give its text to the model, only after the user allows it in that chat ("Allow this
 // once" for this read, or "Always allow" for this chat only). Text files only; nothing leaves the PC.
 const { execFile, execFileSync } = require('node:child_process');
+const { sysProgram } = require('./sysprog.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const settings = require('./settings.cjs');
@@ -32,16 +33,18 @@ function alwaysAllowed(chatId) { return !!chatId && allowedChats().includes(chat
 // is unreachable: such drives are never looked at or read. Refreshed every 30 seconds at most.
 let netDrives = new Set();
 let netKnown = false; // until Windows has answered once, only the system drive counts as local
+let netUnknown = false; // Windows could not say (PowerShell and net use both failed): the same
 let netAt = 0;
 function refreshNetDrives() {
   if (process.platform !== 'win32' || Date.now() - netAt < 30000) return;
   netAt = Date.now();
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  execFile(sysProgram('powershell'), ['-NoProfile', '-NonInteractive', '-Command',
     "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID }"],
   { windowsHide: true, timeout: 10000 }, (err, out) => {
     if (err) return; // the last answer stays
     netDrives = new Set(String(out).split(/\r?\n/).map((s) => s.trim().toUpperCase()).filter((s) => /^[A-Z]:$/.test(s)));
     netKnown = true;
+    netUnknown = false;
   });
 }
 refreshNetDrives();
@@ -49,19 +52,19 @@ const driveList = (out) => new Set(String(out).split(/\r?\n/).map((s) => s.trim(
 /**
  * The first time a path is looked at before Windows has answered: asks now (once, a second or
  * so). If PowerShell is blocked, `net use` (Windows' list of mapped drives) answers instead; if
- * both fail, no drive letter is taken for a network drive (\\server paths are still refused).
+ * both fail, only the system drive counts as this PC's until Windows answers (fails closed).
  */
 function ensureNetKnown() {
   if (netKnown || process.platform !== 'win32') return;
   try {
-    netDrives = driveList(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    netDrives = driveList(execFileSync(sysProgram('powershell'), ['-NoProfile', '-NonInteractive', '-Command',
       "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' | ForEach-Object { $_.DeviceID }"],
     { windowsHide: true, timeout: 8000, encoding: 'utf8' }));
   } catch {
     try {
-      const out = execFileSync('net', ['use'], { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+      const out = execFileSync(sysProgram('net'), ['use'], { windowsHide: true, timeout: 5000, encoding: 'utf8' });
       netDrives = new Set([...out.matchAll(/\b([A-Z]:)\s+\\\\/g)].map((m) => m[1].toUpperCase()));
-    } catch { netDrives = new Set(); }
+    } catch { netDrives = new Set(); netUnknown = true; }
   }
   netKnown = true;
   netAt = Date.now();
@@ -69,9 +72,13 @@ function ensureNetKnown() {
 /** True for a path on this PC's own drives (C:\...), not a network drive or a \\server path. */
 function localPath(p) {
   refreshNetDrives();
-  const n = path.normalize(String(p));
-  if (!/^[A-Za-z]:\\/.test(n)) return false;
+  let n = path.normalize(String(p));
+  if (!/^[A-Za-z]:\\/.test(n)) return false; // a full path on a drive letter, as written
   ensureNetKnown();
+  if (netDrives.has(n.slice(0, 2).toUpperCase())) return false; // a network drive: never looked at
+  if (netUnknown && n.slice(0, 2).toUpperCase() !== String(process.env.SystemDrive || 'C:').toUpperCase()) return false;
+  try { n = fs.realpathSync.native(n); } catch { /* not there: checked as written */ }
+  if (n.startsWith('\\\\') || !/^[A-Za-z]:\\/.test(n)) return false; // \\server\share, also when reached through a link
   return !netDrives.has(n.slice(0, 2).toUpperCase());
 }
 
@@ -174,4 +181,4 @@ function forget(chatId) {
   return true;
 }
 
-module.exports = { status, setOn, find, read, alwaysAllowed, forget };
+module.exports = { status, setOn, find, read, alwaysAllowed, forget, localPath };

@@ -28,15 +28,55 @@ function run(label, args, limitMs) {
 
 const linux = process.argv.includes('--linux');
 const arm = process.argv.includes('--arm64');
+// A Windows installer always ships LMZH's own Node.js, Python and uv (tool servers run with them, so
+// the offline firewall rules cover them): never built without them.
+if (!linux) {
+  const missing = ['node/node.exe', 'python/python.exe', 'uv/uv.exe'].filter((f) => !fs.existsSync(path.join(root, 'bin', f)));
+  if (missing.length) { console.error(`Missing bin/${missing.join(', bin/')}: run scripts/fetch-parts.cjs (or scripts/runtimes.cjs) first.`); process.exit(1); }
+}
 if (arm) env.LMZH_ARCH = 'arm64';
 run('icon', [path.join(root, 'scripts', 'make-ico.cjs'), path.join(root, 'build', linux ? 'icon.png' : 'icon.ico')], 60000);
+// The Windows installer's header and side pictures, drawn by Electron in LMZH's look.
+if (!linux) {
+  console.log('\n== installer pictures');
+  const r = spawnSync(require(path.join(root, 'node_modules', 'electron')), [path.join(root, 'scripts', 'installer-art.cjs')], { cwd: root, stdio: 'inherit', timeout: 120000 });
+  if (r.status !== 0) { console.error('installer pictures failed'); process.exit(1); }
+}
 // `--public` (npm run installer:public): an installer to hand out. It records no project folder, so it
 // carries no path from this PC; the installed app then reads the folders the user adds.
-const projectFolder = process.argv.includes('--public') ? '' : root;
+const isPublic = process.argv.includes('--public');
+const projectFolder = isPublic ? '' : root;
+if (isPublic) env.LMZH_PUBLIC = '1'; // electron-builder.config.cjs leaves the self-tests out
 fs.writeFileSync(path.join(root, 'build-info.json'), `${JSON.stringify({ projectFolder, built: new Date().toISOString() }, null, 2)}\n`);
 console.log(`build-info.json: projectFolder = ${projectFolder || '(none: public build)'}`);
 run('notices', [path.join(root, 'scripts', 'notices.cjs')], 60000);
 run('window files', [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], 180000);
 run('installer', [path.join(root, 'node_modules', 'electron-builder', 'cli.js'), ...(linux ? ['--linux', '--x64'] : ['--win', arm ? '--arm64' : '--x64']),
   '--config', path.join(root, 'electron-builder.config.cjs')], 20 * 60000);
+// A public build must carry nothing from this PC: the user name and home folder are searched for in
+// every shipped text file and program of the unpacked app (bytes, not only text).
+if (isPublic) {
+  const os = require('node:os');
+  const unpacked = path.join(root, 'release', linux ? 'linux-unpacked' : arm ? 'win-arm64-unpacked' : 'win-unpacked');
+  const needles = [os.userInfo().username, os.homedir()].filter((x) => x && x.length >= 3)
+    .flatMap((x) => [Buffer.from(x, 'utf8'), Buffer.from(x, 'utf16le')]);
+  const found = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(f); continue; }
+      const size = fs.statSync(f).size;
+      if (size > 64 * 1024 * 1024 || /\.gguf$/i.test(e.name)) continue; // models and huge libraries: checked by their source
+      const b = fs.readFileSync(f);
+      if (needles.some((n) => b.includes(n))) found.push(path.relative(unpacked, f));
+    }
+  };
+  if (fs.existsSync(unpacked)) walk(unpacked);
+  if (found.length) {
+    console.error(`\nThis public build contains this PC's user name or home folder in:\n  ${found.slice(0, 30).join('\n  ')}`);
+    console.error('Do not hand it out. Fix the source of these files and build again.');
+    process.exit(1);
+  }
+  console.log('Checked: no user name or home folder in the public build.');
+}
 console.log('\nDone: release/');

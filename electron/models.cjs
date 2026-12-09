@@ -17,7 +17,22 @@ function findGguf(dir, depth = 0, out = []) {
   return out;
 }
 
+const SPLIT = /-(\d{5})-of-(\d{5})\.gguf$/i;
+
+/** The size of every part of a split model, from its first part (missing parts count as 0). */
+function splitTotal(first) {
+  const m = path.basename(first).match(SPLIT);
+  if (!m) return null;
+  let total = 0;
+  for (let i = 1; i <= Number(m[2]); i++) {
+    const part = first.replace(SPLIT, `-${String(i).padStart(5, '0')}-of-${m[2]}.gguf`);
+    try { total += fs.statSync(part).size; } catch { /* a missing part: shown by the engine when it loads */ }
+  }
+  return total;
+}
+
 function quantOf(fileName) {
+  fileName = fileName.replace(SPLIT, '.gguf'); // "Q4_K_M-00001-of-00003.gguf" is a Q4_K_M model
   const m = fileName.match(/(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\.gguf$)/i);
   return m ? m[1].toUpperCase() : '';
 }
@@ -40,6 +55,13 @@ function visionFor(file) {
   let names = [];
   try { names = fs.readdirSync(path.dirname(file)).filter((n) => /mmproj.*\.gguf$/i.test(n)); } catch { return ''; }
   if (!names.length) return '';
+  // Words of the model's name (without its quant): an add-on whose name shares the family word fits it.
+  const words = (n) => n.toLowerCase().replace(/\.gguf$/, '').replace(/mmproj/g, '').split(/[^a-z0-9.]+/).filter((w) => w.length >= 3 && !/^(i?q\d|f16|bf16|f32|gguf|model|ud|instruct|it)/.test(w));
+  const mine = new Set(words(path.basename(file)));
+  const fitting = names.filter((n) => words(n).some((w) => mine.has(w)));
+  const allGguf = (() => { try { return fs.readdirSync(path.dirname(file)).filter((n) => /\.gguf$/i.test(n) && !/mmproj/i.test(n)).length; } catch { return 0; } })();
+  if (fitting.length) names = fitting;
+  else if (allGguf > 1) return ''; // several models share this folder: never guess which one the add-on belongs to
   const rank = (n) => (/f16/i.test(n) && !/bf16/i.test(n) ? 0 : /bf16/i.test(n) ? 1 : /q8/i.test(n) ? 2 : 3);
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   return path.join(path.dirname(file), names[0]);
@@ -51,7 +73,12 @@ function list(settings) {
   const models = [];
   for (const folder of settings.modelFolders) {
     for (const file of findGguf(folder)) {
-      const { size, info } = details(file);
+      const part = path.basename(file).match(SPLIT);
+      if (part && part[1] !== '00001') continue; // the other parts belong to the first one
+      let d;
+      try { d = details(file); } catch { continue; } // gone since the folder was read (a drive removed)
+      const { info } = d;
+      const size = (part && splitTotal(file)) || d.size;
       const base = path.basename(file);
       // The same file twice (a copy in another folder) is listed once, from the first folder.
       const key = `${base.toLowerCase()}|${size}`;
@@ -59,7 +86,7 @@ function list(settings) {
       seen.add(key);
       models.push({
         file, folder, size, quant: quantOf(base),
-        name: info?.name || base.replace(/\.gguf$/i, ''),
+        name: info?.name || base.replace(SPLIT, '').replace(/\.gguf$/i, ''),
         info,
         vision: visionFor(file),
         load: settings.models[file] || null,

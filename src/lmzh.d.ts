@@ -79,6 +79,20 @@ export type ScanResult = { verdict: 'SAFE' | 'CAUTION' | 'DO_NOT_INSTALL'; score
 export type McpServer = {
   id: string; name: string; command: string; args: string[]; enabled: boolean;
   state: 'off' | 'starting' | 'ready' | 'error'; error: string; tools: { name: string; description: string }[];
+  /** node or python when it starts with one of those (LMZH ships its own), else ''. */
+  kind: '' | 'node' | 'python' | 'uv';
+  /** lmzh: runs with LMZH's own Node.js or Python (covered by its firewall rules); own: a program from the user's PC. */
+  runtime: 'lmzh' | 'own';
+  /** The user chose "Use my PC's own Node/Python" for it. */
+  ownRuntime: boolean;
+  /** It downloads its parts when it starts (npx, uvx): it needs Internet access the first time. */
+  downloads: boolean;
+  /** It seems to work with online services (from its name, how it starts and its tools). */
+  online: boolean;
+  /** The user chose "Run while offline" for it (after a warning). */
+  allowOffline: boolean;
+  /** Not running now because Internet access is off. */
+  offline: boolean;
 };
 export type McpStatus = { on: boolean; servers: McpServer[] };
 /** A tool the model may ask for: `key` is its name for the model; `spec` its description in the chat API's format. */
@@ -108,11 +122,17 @@ export type ReplyEnergy = { wh: number; seconds: number; avgW: number; peakW: nu
 
 export type PrivacyCounts = { local: number; outside: number; blocked: number; app: number };
 export type PrivacyRequest = { time: number; kind: 'local' | 'outside' | 'blocked'; target: string };
-export type PrivacyLive = { since: number; internetOn: boolean; counts: PrivacyCounts; recent: PrivacyRequest[]; connections: number; outsideNow: number };
-export type NetConnection = { proto: string; local: string; remote: string; state: string; pid: number; where: 'this-pc' | 'outside' | 'open'; process: string };
+export type PrivacyVerdict = 'sealed' | 'allowed' | 'warning';
+export type PrivacyLive = { since: number; internetOn: boolean; counts: PrivacyCounts; recent: PrivacyRequest[]; connections: number; outsideNow: number; offAt?: number; verdict?: PrivacyVerdict };
+export type NetConnection = { proto: string; local: string; remote: string; state: string; pid: number; where: 'this-pc' | 'outside' | 'open'; process: string;
+  /** The site behind it, when it is one LMZH asked for ("huggingface.co (Discover)"). */
+  site?: string;
+};
 export type PrivacyCheck = {
-  time: number; since: number; internetOn: boolean; sealed: boolean; counts: PrivacyCounts;
-  processes: { pid: number; name: string }[]; connections: NetConnection[]; outsideNow: NetConnection[];
+  time: number; since: number; internetOn: boolean; sealed: boolean; counts: PrivacyCounts; offAt?: number; verdict?: PrivacyVerdict;
+  processes: { pid: number; name: string; helper?: boolean }[]; connections: NetConnection[]; outsideNow: NetConnection[];
+  /** The internet sites LMZH asked for since it started, with what they are for. */
+  sites?: { host: string; requests: number; purpose: string }[];
 };
 
 export type AutoSwitch = { on: boolean; quick: string; strong: string };
@@ -127,7 +147,7 @@ export type ChatSummary = { id: string; title: string; starred: boolean; created
 export type Attachment = { name: string; text: string; /** A picture, as a data: URL (text is empty). */ image?: string };
 export type Project = { id: string; name: string; instructions: string; files: Attachment[]; createdAt: number; updatedAt: number };
 export type ProjectSummary = { id: string; name: string; files: number; updatedAt: number };
-export type DesktopStatus = { quickEntry: boolean; quickKey: string; closeToTray: boolean; startAtLogin: boolean; zoom: number };
+export type DesktopStatus = { quickEntry: boolean; quickFailed?: boolean; quickKey: string; closeToTray: boolean; startAtLogin: boolean; zoom: number };
 export type SavedMessage = {
   role: 'user' | 'assistant'; content: string; reasoning: string;
   status: 'done' | 'stopped' | 'error'; error?: string; thinkMs?: number; tokensPerSec?: number; tokens?: number;
@@ -193,6 +213,11 @@ declare global {
         load: (name: string) => Promise<{ ok: boolean; skill?: string; text: string }>;
         readFile: (name: string, file: string) => Promise<{ ok: boolean; skill?: string; text: string }>;
         system: () => Promise<string>;
+        /** A skill's files, one file's text (read only), its folder in Explorer, and a copy of a built-in skill to edit. */
+        files: (id: string) => Promise<{ id: string; name: string; builtIn: boolean; files: { path: string; size: number; text: boolean }[] }>;
+        fileText: (id: string, path: string) => Promise<string>;
+        reveal: (id: string) => Promise<boolean>;
+        duplicate: (id: string) => Promise<SkillsStatus & { added: string; id: string }>;
         /** Saves a skill skill-maker wrote (after the user allowed it): scanned first, like any added skill. */
         saveNew: (skill: { name: string; files: { path: string; content: string }[] }) => Promise<SkillsStatus & { added: string; scan?: ScanResult | null }>;
       };
@@ -219,7 +244,7 @@ declare global {
         install: (id: string) => Promise<{ kind: 'preset' | 'skill'; added: string; scan?: ScanResult | null }>;
         sharePreset: (id: string) => Promise<{ ok: boolean; file?: string }>;
       };
-      /** Auto-unload of an idle model: off by default. */
+      /** Auto-unload of an idle model: on by default (after 30 minutes). */
       idle: { get: () => Promise<{ on: boolean; minutes: number }>; set: (p: { on?: boolean; minutes?: number }) => Promise<{ on: boolean; minutes: number }>; touch: (start?: boolean) => Promise<boolean> };
       /** "Allow spilling to RAM": off by default (models stay in graphics memory only). */
       spill: { get: () => Promise<boolean>; set: (on: boolean) => Promise<boolean> };
@@ -239,10 +264,12 @@ declare global {
         status: () => Promise<McpStatus>;
         add: (srv: { name: string; command: string; args: string }) => Promise<McpStatus>;
         remove: (id: string) => Promise<McpStatus>;
-        set: (patch: { on?: boolean; id?: string; enabled?: boolean }) => Promise<McpStatus>;
+        set: (patch: { on?: boolean; id?: string; enabled?: boolean; ownRuntime?: boolean; allowOffline?: boolean }) => Promise<McpStatus>;
         tools: () => Promise<McpTool[]>;
         allowed: (chatId: string, key: string) => Promise<boolean>;
         call: (chatId: string, key: string, args: unknown, answer: 'once' | 'always' | '') => Promise<{ ok: boolean; text: string }>;
+        /** Stop: tool calls still running are told to stop and are no longer waited for. */
+        cancel: () => Promise<boolean>;
         onChange: (fn: (st: McpStatus) => void) => () => void;
       };
       /** Discover AI models on Hugging Face: only while Internet access is on. */
@@ -256,7 +283,7 @@ declare global {
         jobs: () => Promise<DownloadJob[]>;
         onProgress: (fn: (job: DownloadJob) => void) => () => void;
       };
-      /** The built-in helper AI (off by default): titles, auto switch judging, explanations. */
+      /** The built-in helper AI (on by default): titles, auto switch judging, explanations. */
       helper: {
         status: () => Promise<HelperStatus>;
         set: (on: boolean) => Promise<HelperStatus>;
@@ -304,6 +331,12 @@ declare global {
         start: (model: string, ctx: number) => Promise<EngineState>;
         stop: () => Promise<EngineState>;
       };
+      /** Offline mode enforced by Windows Firewall (block rules for LMZH and the programs it runs). */
+      firewall: {
+        status: () => Promise<FirewallStatus>;
+        /** Sets the rules to match the Internet access switch (Windows asks for permission). */
+        enforce: () => Promise<FirewallStatus & { ok?: boolean; declined?: boolean; error?: string }>;
+      };
       internet: {
         status: () => Promise<boolean>;
         /** Turning on shows the app's warning first; resolves to the setting as it now is. */
@@ -338,3 +371,5 @@ declare global {
     };
   }
 }
+
+export type FirewallStatus = { available: boolean; enforced: boolean; rules?: number | null; programs?: number; missing?: string[]; profilesOn?: string[]; fixable?: boolean; reason?: string; note?: string };

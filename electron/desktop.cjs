@@ -1,6 +1,7 @@
 // Desktop touches: zoom (Ctrl+= / Ctrl+- / Ctrl+0), a tray icon,
-// "close to tray", quick entry from anywhere (Ctrl+Alt+Space) and start at login. All but zoom
-// are off until the user turns them on in Settings. Nothing here goes online.
+// "close to tray", quick entry from anywhere (Ctrl+Alt+Space) and start at login. Close to tray is on
+// by default on Windows (off on Linux, where many desktops show no tray); the others are off until the
+// user turns them on in Settings. Nothing here goes online.
 const { app, BrowserWindow, Menu, Tray, globalShortcut } = require('electron');
 const path = require('node:path');
 const settings = require('./settings.cjs');
@@ -11,6 +12,12 @@ const ZOOM_MAX = 4;
 const TEST = !!process.env.LMZH_SELFTEST; // the self-test never touches Windows (tray, hotkey, login)
 
 let tray = null;
+let quickFailed = false; // Ctrl+Alt+Space is taken by another program
+/** Closing the window keeps LMZH in the tray: the user's choice, else on (Windows) or off (Linux). */
+const closeToTray = () => {
+  const v = settings.get().closeToTray;
+  return typeof v === 'boolean' ? v : process.platform !== 'linux';
+};
 let quitting = false;
 let loginForTest = false;
 
@@ -50,8 +57,11 @@ function makeTray() {
 function applyQuickEntry() {
   if (TEST) return false;
   globalShortcut.unregister(QUICK_KEY);
+  quickFailed = false;
   if (!settings.get().quickEntry) return false;
-  return globalShortcut.register(QUICK_KEY, newChat);
+  const ok = globalShortcut.register(QUICK_KEY, newChat);
+  quickFailed = !ok;
+  return ok;
 }
 
 function applyLogin(on) {
@@ -82,7 +92,7 @@ function attach(win) {
     win.webContents.setZoomLevel(z);
   });
   win.on('close', (e) => {
-    if (!quitting && !TEST && settings.get().closeToTray) { e.preventDefault(); win.hide(); }
+    if (!quitting && !TEST && tray && closeToTray()) { e.preventDefault(); win.hide(); }
   });
 }
 
@@ -95,7 +105,7 @@ function start() {
 
 function status() {
   const s = settings.get();
-  return { quickEntry: !!s.quickEntry, quickKey: 'Ctrl+Alt+Space', closeToTray: !!s.closeToTray,
+  return { quickEntry: !!s.quickEntry && !quickFailed, quickFailed, quickKey: 'Ctrl+Alt+Space', closeToTray: closeToTray(),
     startAtLogin: loginOn(), zoom: Number(s.zoom) || 0 };
 }
 
@@ -104,6 +114,12 @@ function set(patch) {
   if (typeof patch.quickEntry === 'boolean') { settings.update({ quickEntry: patch.quickEntry }); applyQuickEntry(); }
   if (typeof patch.closeToTray === 'boolean') settings.update({ closeToTray: patch.closeToTray });
   if (typeof patch.startAtLogin === 'boolean') applyLogin(patch.startAtLogin);
+  // Zoom (the welcome screen and Settings): a level, as Ctrl+= and Ctrl+- set it, for every window.
+  if (typeof patch.zoom === 'number' && Number.isFinite(patch.zoom)) {
+    const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Number(patch.zoom)));
+    settings.update({ zoom: z });
+    for (const w of require('electron').BrowserWindow.getAllWindows()) w.webContents.setZoomLevel(z);
+  }
   return status();
 }
 

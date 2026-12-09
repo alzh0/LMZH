@@ -25,8 +25,21 @@ const has = (file) => extras.has(file);
  * Loads `model` as an extra alongside the main one. A model that does not fit next to the others
  * (or needs more system memory than is free) is not kept.
  */
-async function load(logDir, model) {
-  if (extras.has(model.file)) return view(extras.get(model.file));
+let loading = Promise.resolve();
+/** Loads an extra model; loads run one at a time, so each plans with the memory the others hold. */
+function load(logDir, model) {
+  const next = loading.then(() => loadNow(logDir, model));
+  loading = next.catch(() => {});
+  return next;
+}
+async function loadNow(logDir, model) {
+  if (extras.has(model.file)) {
+    const old = extras.get(model.file);
+    const st = old.status().status;
+    if (st === 'ready' || st === 'loading') return view(old);
+    extras.delete(model.file); // it stopped or failed: loaded again below
+    await old.unload();
+  }
   if (engine.status().file === model.file && engine.status().status === 'ready') return { ...view(engine.main()), main: true };
   const inst = engine.createEngine(`engine-extra-${++count}.log`);
   extras.set(model.file, inst);

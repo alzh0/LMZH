@@ -18,7 +18,11 @@ const MAX_COPY = 20 * 1024 * 1024;  // a skill folder added from the PC, in all
 
 /** LMZH's own example skills (shipped with the app) and the user's skills (in LMZH's data folder). */
 const builtInDir = () => path.join(paths.packaged() ? process.resourcesPath : path.join(__dirname, '..'), 'skills');
-const userDir = () => path.join(paths.dataDir(), 'skills');
+// The app's own data folder (the self-test's private one while a test runs), never the project's.
+const userDir = () => {
+  const { app } = (() => { const e = require('electron'); return typeof e === 'object' ? e : {}; })();
+  return path.join(app && app.getPath ? app.getPath('userData') : paths.dataDir(), 'skills');
+};
 
 /** LMZH's own skills that are in use from the start (the others wait until turned on). */
 const ON_BY_DEFAULT = ['lmzh:skill-maker'];
@@ -87,6 +91,10 @@ function set(patch) {
   if (typeof patch.on === 'boolean') next.on = patch.on;
   if (typeof patch.id === 'string' && typeof patch.enabled === 'boolean') {
     const s = list().find((x) => x.id === patch.id);
+    // Two skills with the same name are never on at once (the model could not tell them apart).
+    if (s && patch.enabled && list().some((x) => x.id !== s.id && x.enabled && x.name.toLowerCase() === s.name.toLowerCase())) {
+      throw new Error(`Another skill named "${s.name}" is on. Turn that one off first.`);
+    }
     if (s) {
       if (s.builtIn) {
         next.enabled = patch.enabled ? [...new Set([...p.enabled, s.id])] : p.enabled.filter((x) => x !== s.id);
@@ -112,9 +120,14 @@ async function add(win) {
 async function addFrom(win, from) {
   const skill = readSkill(from, false);
   if (!skill) throw new Error('That folder has no usable SKILL.md (it needs a name and a description at the top).');
+  // Two skills with one name: the model and "/name" could reach only one of them.
+  if (active().some((x) => x.name.toLowerCase() === skill.name.toLowerCase()) || scan(userDir(), false).some((x) => x.name.toLowerCase() === skill.name.toLowerCase())
+    || scan(builtInDir(), true).some((x) => x.name.toLowerCase() === skill.name.toLowerCase())) {
+    throw new Error(`You already have a skill named "${skill.name}". Remove or rename one of them first.`);
+  }
   // NVIDIA skill scanner first (on by default): anything it finds is shown, and the user decides.
-  const scan = await scanner.scan(from);
-  if (!(await scanner.confirm(win, `the skill "${skill.name}"`, scan))) return { ...status(), added: '', scan };
+  const checked = await scanner.scan(from);
+  if (!(await scanner.confirm(win, `the skill "${skill.name}"`, checked))) return { ...status(), added: '', scan: checked };
   let total = 0;
   const copy = (src, dst, depth) => {
     fs.mkdirSync(dst, { recursive: true });
@@ -132,7 +145,7 @@ async function addFrom(win, from) {
   let dest = path.join(userDir(), safeFolder(path.basename(from)));
   for (let n = 2; fs.existsSync(dest); n++) dest = path.join(userDir(), `${safeFolder(path.basename(from))}-${n}`);
   try { copy(from, dest, 0); } catch (e) { fs.rmSync(dest, { recursive: true, force: true }); throw e; }
-  return { ...status(), added: skill.name, scan };
+  return { ...status(), added: skill.name, scan: checked };
 }
 
 /**
@@ -149,7 +162,8 @@ async function saveNew(win, skill) {
   let total = 0;
   const clean = files.map((f) => {
     const rel = String(f?.path || '').replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!/^[\w.-]+(\/[\w.-]+){0,2}$/.test(rel) || rel.split('/').some((x) => /^\.+$/.test(x)) || !/\.(md|txt|json|csv|ya?ml)$/i.test(rel)) {
+    if (!/^[\w.-]+(\/[\w.-]+){0,2}$/.test(rel) || rel.split('/').some((x) => /^\.+$/.test(x) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(x))
+      || !/\.(md|txt|json|csv|ya?ml)$/i.test(rel)) {
       throw new Error(`"${rel}" is not allowed: only text files (.md, .txt, .json, .csv, .yaml) with plain names.`);
     }
     const content = String(f?.content ?? '');
@@ -157,6 +171,7 @@ async function saveNew(win, skill) {
     if (Buffer.byteLength(content) > MAX_FILE_TEXT || total > 512 * 1024) throw new Error('The skill is too big (at most 200 KB a file, 512 KB in all).');
     return { rel, content };
   });
+  if (new Set(clean.map((f) => f.rel.toLowerCase())).size !== clean.length) throw new Error('Each file name may appear only once (names that differ only in capital letters are the same file on Windows).');
   const main = clean.find((f) => f.rel === SKILL_FILE);
   if (!main) throw new Error('A skill needs a file named SKILL.md.');
   const fm = frontMatter(main.content);
@@ -179,24 +194,95 @@ async function saveNew(win, skill) {
   }
 }
 
+/** A skill by its id (user:folder or lmzh:folder), with its folder. */
+function byId(id) {
+  const s = [...scan(userDir(), false), ...scan(builtInDir(), true)].find((x) => x.id === String(id));
+  if (!s) throw new Error('That skill is gone.');
+  return s;
+}
+
+/** The files of a skill (to view them): [{ path, size, text }] where text says whether LMZH shows it. */
+function files(id) {
+  const s = byId(id);
+  const out = [];
+  const walk = (dir, rel, depth) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries.sort((a, b) => (a.name === SKILL_FILE ? -1 : b.name === SKILL_FILE ? 1 : a.name.localeCompare(b.name)))) {
+      if (e.name.startsWith('.') || e.isSymbolicLink() || out.length >= 200) continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) { if (depth < 4) walk(path.join(dir, e.name), r, depth + 1); continue; }
+      if (!e.isFile()) continue;
+      const size = fs.statSync(path.join(dir, e.name)).size;
+      out.push({ path: r, size, text: /\.(md|txt|json|csv|ya?ml|py|js|ts|sh|ps1|html|css|xml|toml|ini)$/i.test(e.name) && size <= MAX_FILE_TEXT });
+    }
+  };
+  walk(s.dir, '', 0);
+  return { id: s.id, name: s.name, builtIn: s.builtIn, files: out };
+}
+
+/** One file of a skill, as text (read only; inside the skill's folder only). */
+function fileText(id, rel) {
+  const s = byId(id);
+  const full = path.join(s.dir, ...String(rel).split('/'));
+  if (!inside(s.dir, full) || !fs.existsSync(full) || !fs.statSync(full).isFile()) throw new Error('That file is not in the skill.');
+  if (fs.statSync(full).size > MAX_FILE_TEXT) throw new Error('That file is too big to show here.');
+  return fs.readFileSync(full, 'utf8');
+}
+
+/** Shows the skill's folder in Explorer (or the Linux file manager), SKILL.md picked. */
+function reveal(id) {
+  const s = byId(id);
+  require('electron').shell.showItemInFolder(path.join(s.dir, SKILL_FILE));
+  return true;
+}
+
+/**
+ * Duplicate to edit: copies one of LMZH's own skills into the user's skills as "<name>-copy" (its
+ * name in SKILL.md changed to match), in use at once; the built-in one is turned off so the two do
+ * not both answer. The copy is LMZH's own text, so it needs no scan.
+ */
+function duplicate(id) {
+  const s = byId(id);
+  if (!s.builtIn) throw new Error('Your own skills can be edited in their folder (Open in folder).');
+  let name = `${s.name}-copy`;
+  for (let n = 2; scan(userDir(), false).some((x) => x.name === name); n++) name = `${s.name}-copy-${n}`;
+  let dest = path.join(userDir(), safeFolder(name));
+  for (let n = 2; fs.existsSync(dest); n++) dest = path.join(userDir(), `${safeFolder(name)}-${n}`); // never over a folder that is there
+  fs.mkdirSync(userDir(), { recursive: true });
+  fs.cpSync(s.dir, dest, { recursive: true, filter: (src) => !path.basename(src).startsWith('.') });
+  const md = path.join(dest, SKILL_FILE);
+  fs.writeFileSync(md, fs.readFileSync(md, 'utf8').replace(/^(\uFEFF?---\r?\n[\s\S]*?^name:\s*).*$/m, `$1${name}`));
+  set({ id: s.id, enabled: false });
+  return { ...status(), added: name, id: `user:${path.basename(dest)}` };
+}
+
 /** Removes one of the user's skills (LMZH's copy only; LMZH's own examples are only turned off). */
 function remove(id) {
   const s = scan(userDir(), false).find((x) => x.id === String(id));
   if (!s) throw new Error('Only skills you added can be removed.');
   fs.rmSync(s.dir, { recursive: true, force: true });
+  // Its on/off choice goes too: a skill added again later under the same folder name starts on.
+  const p = prefs();
+  settings.update({ skills: { on: p.on, enabled: p.enabled.filter((x) => x !== s.id), disabled: p.disabled.filter((x) => x !== s.id) } });
   return status();
 }
 
 /** Inside `parent` (after resolving any ".." in it)? */
 function inside(parent, child) {
-  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  // Real paths: a link inside a skill folder that points elsewhere is outside it.
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const rel = path.relative(real(parent), real(child));
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 /** The tool load_skill: a skill's instructions, found by its name. */
 function load(name) {
   const s = active().find((x) => x.name.toLowerCase() === String(name || '').trim().toLowerCase());
-  if (!s) return { ok: false, text: `No skill named "${name}". The skills you can use: ${active().map((x) => x.name).join(', ') || 'none'}.` };
+  if (!s) {
+    return { ok: false, text: `No skill named "${name}". Do not make one: answer the user's request yourself, without a skill. `
+      + `(Skills you have: ${active().map((x) => x.name).join(', ') || 'none'}. Use skill-maker only when the user asks for a skill.)` };
+  }
   const text = fs.readFileSync(path.join(s.dir, SKILL_FILE), 'utf8').slice(0, MAX_SKILL_TEXT);
   const files = [];
   const walk = (d, depth) => {
@@ -235,4 +321,4 @@ function systemText() {
     ...a.map((s) => `- ${s.name}: ${s.description}`)].join('\n');
 }
 
-module.exports = { status, set, add, addFrom, saveNew, remove, list, active, load, readFile, systemText, frontMatter };
+module.exports = { status, set, add, addFrom, saveNew, files, fileText, reveal, duplicate, remove, list, active, load, readFile, systemText, frontMatter };

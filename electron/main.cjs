@@ -14,10 +14,37 @@ const privacy = require('./privacy.cjs');
 // %APPDATA%\LMZH when installed (its first start copies the project's data over, never moves it).
 // The self-test uses its own data folder, so it never changes the user's settings or chats.
 const paths = require('./paths.cjs');
-paths.importProjectData();
 app.setPath('userData', process.env.LMZH_SELFTEST
   ? path.join(process.env.LMZH_SELFTEST, 'userdata')
   : paths.dataDir());
+// Linux: the data folder (settings with the server key, chats) is readable by this user only.
+if (process.platform === 'linux') {
+  try { require('node:fs').mkdirSync(app.getPath('userData'), { recursive: true, mode: 0o700 }); require('node:fs').chmodSync(app.getPath('userData'), 0o700); } catch { /* best effort */ }
+}
+
+// The installer runs "LMZH.exe --lmzh-firewall=on" (after its explanation screen, or on an update
+// that keeps the rules): LMZH sets Windows' block rules to match the Internet access switch (Windows
+// asks), then quits without opening a window. Exit code: 0 done, 2 Windows' prompt declined, 1 failed.
+const FIREWALL_ARG = process.argv.includes('--lmzh-firewall=on');
+if (FIREWALL_ARG) {
+  app.whenReady().then(async () => {
+    let code = 1;
+    try {
+      const r = await require('./firewall.cjs').apply(!settings.internetAccess());
+      code = r.ok ? 0 : r.declined ? 2 : 1;
+    } catch (e) { console.error('Setting up the firewall rules:', e); }
+    app.exit(code);
+  });
+}
+
+// One LMZH at a time per data folder: starting it again (for example from the Start menu while it
+// sits in the tray) shows the running window instead of loading the model a second time.
+const firstInstance = !FIREWALL_ARG && app.requestSingleInstanceLock();
+if (firstInstance) paths.importProjectData(); // the first start of an installed LMZH copies the project's data
+// The same app id as the installer's shortcuts, so a pinned LMZH has one taskbar button.
+if (process.platform === 'win32') app.setAppUserModelId('local.lmzh.app');
+if (!firstInstance && !FIREWALL_ARG) app.quit();
+app.on('second-instance', () => desktop.show());
 
 // Linux: spell checking with the English dictionary that ships with LMZH. Chromium looks in
 // <data>/Dictionaries before it would download one, so it finds this copy and never goes online.
@@ -25,13 +52,13 @@ app.setPath('userData', process.env.LMZH_SELFTEST
 const LINUX_SPELL = process.platform === 'linux';
 const DICTIONARY = 'en-US-10-2.bdic';
 const fsSync = require('node:fs');
-if (LINUX_SPELL) {
+if (LINUX_SPELL && firstInstance) {
   try {
     const from = path.join(paths.packaged() ? process.resourcesPath : path.join(__dirname, '..'), 'dictionaries', DICTIONARY);
     const dir = path.join(app.getPath('userData'), 'Dictionaries');
     const to = path.join(dir, DICTIONARY);
     if (fsSync.existsSync(from) && (!fsSync.existsSync(to) || fsSync.statSync(to).size !== fsSync.statSync(from).size)) {
-      fsSync.mkdirSync(dir, { recursive: true });
+      fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fsSync.copyFileSync(from, to);
     }
   } catch { /* no spell checking then; never a download */ }
@@ -56,8 +83,8 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 // Reads the files straight from disk (file:// itself stays blocked by the guard).
 function serveAppFiles() {
   protocol.handle('app', async (request) => {
-    const { pathname } = new URL(request.url);
-    const file = path.normalize(path.join(DIST, decodeURIComponent(pathname)));
+    let file;
+    try { file = path.normalize(path.join(DIST, decodeURIComponent(new URL(request.url).pathname))); } catch { return new Response('Not found', { status: 404 }); }
     if (!file.startsWith(DIST + path.sep)) return new Response('Not found', { status: 404 });
     try {
       const body = await fs.readFile(file);
@@ -70,6 +97,8 @@ function serveAppFiles() {
 }
 
 function lockDown(ses) {
+  // Offline: Chromium connects directly (no "automatically detect settings" lookup on the network).
+  ses.setProxy(settings.internetAccess() ? { mode: 'system' } : { mode: 'direct' }).catch(() => {});
   ses.webRequest.onBeforeRequest((details, callback) => {
     const ok = isAllowedUrl(details.url, settings.internetAccess());
     if (!ok) blocked.push(details.url);
@@ -100,32 +129,65 @@ function createWindow({ show = true } = {}) {
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
+      devTools: !!process.env.LMZH_SELFTEST, // only the self-tests may look inside the page
       webviewTag: false, spellcheck: LINUX_SPELL,
       backgroundThrottling: show, // the hidden self-test window keeps drawing
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://')) e.preventDefault(); });
+  // Right-click: Cut, Copy, Paste and Select all in text fields (with spelling suggestions where the
+  // spell checker is on), Copy on selected text, and nothing on the rest of the window.
+  win.webContents.on('context-menu', (_e, p) => {
+    const items = [];
+    if (p.misspelledWord) {
+      for (const w of (p.dictionarySuggestions || []).slice(0, 5)) items.push({ label: w, click: () => win.webContents.replaceMisspelling(w) });
+      if (items.length) items.push({ type: 'separator' });
+    }
+    if (p.isEditable) {
+      items.push({ role: 'cut', enabled: p.editFlags.canCut }, { role: 'copy', enabled: p.editFlags.canCopy },
+        { role: 'paste', enabled: p.editFlags.canPaste }, { type: 'separator' }, { role: 'selectAll' });
+    } else if (p.selectionText && p.selectionText.trim()) {
+      items.push({ role: 'copy' });
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   desktop.attach(win);
+  // A reload or a crashed window ends its replies without telling: their power meters stop too.
+  const endMeters = () => { try { require('./power.cjs').endAll(); } catch { /* best effort */ } };
+  win.webContents.on('did-start-loading', endMeters);
+  win.webContents.on('render-process-gone', endMeters);
   win.loadURL('app://lmzh/index.html');
   return win;
 }
 
 app.whenReady().then(async () => {
+  if (!firstInstance) return;
   Menu.setApplicationMenu(null);
   lockDown(session.defaultSession);
   serveAppFiles();
-  ipc.wire();
+  // A problem while starting (a damaged setting, a folder that cannot be written) never leaves LMZH
+  // running without a window: it is logged and the window opens anyway.
+  try { ipc.wire(); } catch (e) { console.error('Starting LMZH:', e); }
   require('./engines.cjs').refresh().catch(() => {}); // which engine runs models on this hardware
+  try { require('./engines.cjs').cleanLeftovers(); } catch { /* best effort */ }
   if (process.env.LMZH_SELFTEST) {
     await require('./selftest.cjs').run({ createWindow, blocked, outDir: process.env.LMZH_SELFTEST, engine, ipc });
     return;
   }
-  ipc.loadStartModel();
+  // Engines a crashed or force-ended LMZH left running are ended first (they would hold graphics memory).
+  await require('./orphans.cjs').cleanup().catch(() => 0);
+  try { ipc.loadStartModel(); } catch (e) { console.error('Loading the last model:', e); }
   createWindow();
-  require('./mcp.cjs').startAll(); // the tool servers the user added (none at first)
+  try { require('./mcp.cjs').startAll(); } catch (e) { console.error('Starting tool servers:', e); } // the tool servers the user added (none at first)
   desktop.start();
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { engine.stop(); require('./slots.cjs').unloadAll(); require('./colibri.cjs').stop(); require('./apiServer.cjs').stop(); require('./helper.cjs').stop(); require('./mcp.cjs').stopAll(); });
+app.on('will-quit', () => {
+  if (!firstInstance) return; // a second start that only showed the running LMZH
+  const steps = [() => require('./discover.cjs').stopAll(), () => require('./engines.cjs').cleanLeftovers(), () => engine.stop(),
+    () => require('./slots.cjs').unloadAll(), () => require('./colibri.cjs').stop(), () => require('./apiServer.cjs').stop(),
+    () => require('./helper.cjs').stop(), () => require('./mcp.cjs').stopAll()];
+  for (const step of steps) { try { step(); } catch { /* the next step still runs */ } }
+});

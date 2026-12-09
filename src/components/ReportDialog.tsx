@@ -11,7 +11,7 @@ export function ReportDialog({ chatId, onClose, onPrivacy }: Props) {
   const [shot, setShot] = useState('');
   const [what, setWhat] = useState('');
   const [expected, setExpected] = useState('');
-  const [withShot, setWithShot] = useState(true);
+  const [withShot, setWithShot] = useState(false);
   const [withChat, setWithChat] = useState(false);
   const [withNames, setWithNames] = useState(false);
   const [text, setText] = useState('');
@@ -30,7 +30,7 @@ export function ReportDialog({ chatId, onClose, onPrivacy }: Props) {
     return () => { live = false; clearTimeout(t); };
   }, [what, expected, chatId, withChat, withNames]);
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, [onClose]);

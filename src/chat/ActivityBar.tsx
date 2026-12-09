@@ -48,7 +48,7 @@ export function ActivityBar({ engine, chat }: { engine: EngineState; chat: ChatA
     <div className="activity-bar" role="status" aria-live="polite">
       <span className="activity-dots" aria-hidden="true"><span /><span /><span /></span>
       <span className="activity-label">{a.label}</span>
-      <span className="activity-time">{clock(Date.now() - since.current.at)}</span>
+      <span className="activity-time" aria-hidden="true">{clock(Date.now() - since.current.at)}</span>
       {a.key !== 'stopping' && <button className="link-btn activity-stop" onClick={stop}>{a.stop === 'load' ? 'Cancel' : 'Stop'}</button>}
     </div>
   );

@@ -32,21 +32,62 @@ const WRITABLE = new Set(['modelFolders', 'models', 'lastModel', 'chatDefaults',
 
 function file() { return path.join(app.getPath('userData'), 'settings.json'); }
 
-function readRaw() {
-  try { return JSON.parse(fs.readFileSync(file(), 'utf8')); } catch { return {}; }
+/**
+ * The saved settings. A missing file is a first start ({}). A file that cannot be read as JSON is
+ * kept aside (settings.json.broken) and the last good copy (settings.json.bak) is used, so one bad
+ * write never resets every setting.
+ */
+let lastGood = null; // the last settings read or written, for a read that fails for a moment
+function readRaw(strict = false) {
+  let text;
+  for (let i = 0; ; i++) {
+    try { text = fs.readFileSync(file(), 'utf8'); break; } catch (e) {
+      if (e.code === 'ENOENT') return {}; // a first start
+      if (i >= 4) {
+        if (strict) throw new Error(`LMZH could not read its settings (${e.code || e.message}). Nothing was changed.`);
+        return lastGood ? JSON.parse(JSON.stringify(lastGood)) : {};
+      }
+      const until = Date.now() + 50 * (i + 1); while (Date.now() < until) { /* held for a moment (antivirus, the indexer) */ }
+    }
+  }
+  try {
+    const v = JSON.parse(text);
+    if (v && typeof v === 'object' && !Array.isArray(v)) { lastGood = v; return JSON.parse(JSON.stringify(v)); }
+  } catch { /* damaged: fall back below */ }
+  try { fs.copyFileSync(file(), `${file()}.broken-${Date.now()}`); } catch { /* keep going */ }
+  try {
+    const good = JSON.parse(fs.readFileSync(file() + '.bak', 'utf8'));
+    delete good.internetAccess; // fail closed: the user turns Internet access on again if wanted
+    write(good, false);
+    return good;
+  } catch { return {}; }
+}
+
+/** Writes to a temporary file and renames it over settings.json, keeping the previous copy as .bak. */
+function write(raw, backup = true) {
+  fs.mkdirSync(path.dirname(file()), { recursive: true, mode: 0o700 });
+  const tmp = file() + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), { mode: 0o600 }); // this user only (Linux)
+  lastGood = JSON.parse(JSON.stringify(raw));
+  if (backup) { try { if (fs.existsSync(file())) fs.copyFileSync(file(), file() + '.bak'); } catch { /* no backup this time */ } }
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, file()); return; } catch (e) {
+      if (i >= 4) throw e;
+      const until = Date.now() + 50 * (i + 1); while (Date.now() < until) { /* brief wait: antivirus or indexer */ }
+    }
+  }
 }
 
 function get() { return { ...DEFAULTS, ...readRaw() }; }
 
 /** Saves the given keys only; unknown keys and internetAccess are refused. */
 function update(patch) {
-  const raw = readRaw();
+  const raw = readRaw(true); // never write over a file that could not be read
   for (const [k, v] of Object.entries(patch)) {
     if (!WRITABLE.has(k)) throw new Error(`Setting ${k} cannot be changed here.`);
     raw[k] = v;
   }
-  fs.mkdirSync(path.dirname(file()), { recursive: true });
-  fs.writeFileSync(file(), JSON.stringify(raw, null, 2));
+  write(raw);
   return get();
 }
 
@@ -57,10 +98,9 @@ function internetAccess() {
 
 /** Only for electron/internet.cjs, after the user's confirm (on) or at once (off). */
 function setInternetAccess(on) {
-  const raw = readRaw();
+  const raw = readRaw(true);
   raw.internetAccess = on === true;
-  fs.mkdirSync(path.dirname(file()), { recursive: true });
-  fs.writeFileSync(file(), JSON.stringify(raw, null, 2));
+  write(raw);
   return raw.internetAccess;
 }
 

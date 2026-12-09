@@ -8,7 +8,9 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const http = require('node:http');
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, protocol } = require('electron');
+// LMZH's own page address (app://lmzh), so the IPC bridge can be tried from a page the main process trusts.
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
 
 const root = path.join(__dirname, '..');
 const out = path.join(root, 'logs', 'fuzz-test');
@@ -135,10 +137,15 @@ async function run() {
   }
   c.parsers = true;
 
-  // 6. The IPC bridge, from a real window: odd arguments are refused or ignored, never a crash.
+  // 6. The IPC bridge: odd arguments from LMZH's own page are refused or ignored, never a crash; from
+  // any other page (about:blank) every request is refused.
   require('../electron/ipc.cjs').wire();
-  const w = new BrowserWindow({ show: false, webPreferences: { preload: path.join(root, 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true } });
-  await w.loadURL('about:blank');
+  protocol.handle('app', () => new Response('<!doctype html><title>LMZH</title>', { headers: { 'content-type': 'text/html' } }));
+  const prefs = { preload: path.join(root, 'electron', 'preload.cjs'), contextIsolation: true, sandbox: true };
+  const w = new BrowserWindow({ show: false, webPreferences: prefs });
+  await w.loadURL('app://lmzh/index.html');
+  const other = new BrowserWindow({ show: false, webPreferences: prefs });
+  await other.loadURL('about:blank');
   const tries = [
     "lmzh.chats.get('../../settings')", "lmzh.chats.save({ id: '../../../evil', title: 'x', messages: 'no' })", "lmzh.projects.get('..\\\\..\\\\x')",
     "lmzh.loadModel('C:\\\\Windows\\\\notepad.exe')", "lmzh.colibri.importGguf('--help')", "lmzh.colibri.start('-x', 1)", "lmzh.removeModelFolder({})",
@@ -158,6 +165,14 @@ async function run() {
     if (st2.status === 'loading' || st2.status === 'ready') bad('a file outside the model folders was loaded');
   }
   if (await w.webContents.executeJavaScript('window.lmzh.internet.status()')) bad('Internet access turned on');
+  // A page that is not LMZH's own: the main process refuses every request.
+  c.ipcOther = {};
+  for (const t of tries.slice(0, 6).concat('lmzh.internet.status()', 'lmzh.engineStatus()')) {
+    c.ipcOther[t] = await other.webContents.executeJavaScript(`(async () => { try { await window.${t}; return 'answered'; } catch (e) { return 'refused: ' + String(e.message).slice(0, 80); } })()`)
+      .catch((e) => `crashed: ${e.message}`);
+  }
+  c.ipcFromOtherPageRefused = Object.values(c.ipcOther).every((r) => /refused: .*Not allowed/.test(r));
+  if (!c.ipcFromOtherPageRefused) bad("a page other than LMZH's own reached the main process");
   c.ipcDone = true;
 
   c.pass = c.problems.length === 0;

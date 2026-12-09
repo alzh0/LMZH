@@ -22,9 +22,10 @@ function fakes(status = 'ready') {
 }
 const MIN = 60000;
 
-test('off by default: never unloads', async () => {
+test('on by default (30 minutes); turned off, it never unloads', async () => {
   stored = {}; idle._reset();
-  assert.deepStrictEqual(idle.config(), { on: false, minutes: 30 });
+  assert.deepStrictEqual(idle.config(), { on: true, minutes: 30 });
+  idle.set({ on: false });
   const d = fakes();
   assert.strictEqual(await idle.check(Date.now() + 999 * MIN, d), false);
   assert.strictEqual(d.engine.unloaded, false);

@@ -5,6 +5,7 @@ import type { ChatListApi } from '../chat/useChatList';
 import type { ChatSummary } from '../lmzh';
 import { useInternet } from '../useInternet';
 import { NetInfo } from './NetInfo';
+import { HelperAsk } from './HelperAsk';
 
 export type Screen = 'chat' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
 
@@ -98,13 +99,14 @@ export function Sidebar(p: Props) {
 
       <div className={`side-foot ${p.settingsOpen ? 'active' : ''}`}>
         <button className={`side-item profile ${p.settingsOpen ? 'active' : ''}`} onClick={p.onSettings} title="Settings">
-          <span className="avatar" aria-hidden="true">{(who[0] || 'Y').toUpperCase()}</span>
+          <span className="avatar" aria-hidden="true">{(Array.from(who)[0] || 'Y').toUpperCase()}</span>
           <span className="profile-name">{who || 'You'}</span>
           {net.on
             ? <span className="offline-badge online">Online</span>
             : <span className="offline-badge">Offline</span>}
         </button>
         {!collapsed && <NetInfo on={net.on} onOpen={p.onPrivacy} />}
+        {!collapsed && <HelperAsk />}
         {!collapsed && <button className="icon-btn gear-btn" onClick={p.onSettings} aria-label="Settings" data-tip="Settings"><IconGear /></button>}
       </div>
 

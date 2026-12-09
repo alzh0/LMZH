@@ -21,7 +21,7 @@ export function useMenuKeys(box: RefObject<HTMLElement | null>, open: boolean, c
       else if (e.key === 'ArrowUp') next = at < 0 ? list.length - 1 : (at - 1 + list.length) % list.length;
       else if (e.key === 'Home') next = 0;
       else if (e.key === 'End') next = list.length - 1;
-      else if (e.key === 'Escape') { close(); trigger?.focus(); return; }
+      else if (e.key === 'Escape') { e.preventDefault(); close(); trigger?.focus(); return; }
       else if (e.key === 'Tab') { close(); return; }
       if (next >= 0) { e.preventDefault(); list[next].focus(); }
     };

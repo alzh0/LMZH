@@ -32,7 +32,8 @@ async function exportAll(win, toFile) {
     file = r.filePath;
   }
   const data = collect();
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2));
+  fs.renameSync(`${file}.tmp`, file); // never half a file over an earlier export
   return { saved: true, file, chats: data.chats.length, projects: data.projects.length };
 }
 
@@ -57,7 +58,8 @@ async function exportChat(win, id, format, toFile) {
   const fmt = format === 'txt' ? 'txt' : 'md';
   let file = process.env.LMZH_SELFTEST ? toFile : null;
   if (!file) {
-    const safe = String(chat.title).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').trim().slice(0, 80) || 'Chat';
+    let safe = String(chat.title).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').trim().slice(0, 80) || 'Chat';
+    if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(safe)) safe = `Chat ${safe}`; // a Windows device name
     const r = await dialog.showSaveDialog(win, {
       title: 'Export this chat', defaultPath: path.join(app.getPath('documents'), `${safe}.${fmt}`),
       filters: fmt === 'md' ? [{ name: 'Markdown', extensions: ['md'] }, { name: 'Text', extensions: ['txt'] }] : [{ name: 'Text', extensions: ['txt'] }, { name: 'Markdown', extensions: ['md'] }],
@@ -65,7 +67,8 @@ async function exportChat(win, id, format, toFile) {
     if (r.canceled || !r.filePath) return { saved: false };
     file = r.filePath;
   }
-  fs.writeFileSync(file, chatText(chat, /\.txt$/i.test(file) ? 'txt' : 'md'));
+  fs.writeFileSync(`${file}.tmp`, chatText(chat, /\.txt$/i.test(file) ? 'txt' : 'md'));
+  fs.renameSync(`${file}.tmp`, file);
   return { saved: true, file };
 }
 

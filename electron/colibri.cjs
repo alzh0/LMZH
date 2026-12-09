@@ -5,6 +5,7 @@
 // talks to its OpenAI-style API. One model at a time: starting Colibri unloads llama.cpp's
 // model and loading one there stops Colibri. Colibri's own web UI and downloads are never used.
 const { spawn, execFile } = require('node:child_process');
+const { sysProgram } = require('./sysprog.cjs');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -21,7 +22,7 @@ const STOP_LIMIT_MS = 15000;
 const TUNE_LIMIT_MS = 30 * 60 * 1000;
 // Colibri keeps its measured tuning under %LOCALAPPDATA%\colibri; LMZH points that at its own
 // data folder so nothing is written outside the project.
-const ENV = () => ({ ...process.env, LOCALAPPDATA: path.join(paths.dataDir(), 'colibri') });
+const ENV = () => ({ ...process.env, ...require('./engines.cjs').offlineEnv(), LOCALAPPDATA: path.join(paths.dataDir(), 'colibri') });
 
 let child = null;
 let token = 0;
@@ -31,10 +32,21 @@ let state = { ...IDLE };
 const listeners = new Set();
 function set(patch) { state = { ...state, ...patch }; for (const fn of listeners) fn(state); }
 
-const python = () => process.env.LMZH_PYTHON || 'python';
+// Colibri's launcher needs only Python's standard library: LMZH's own Python (shipped with the skill
+// scanner) runs it, so the user needs no Python of their own.
+// On Windows only that Python (one the offline firewall rules cover), never another found on PATH: a
+// missing one is reported as an error. A test Python (LMZH_PYTHON) only in a copy run from the project.
+const python = () => {
+  if (process.env.LMZH_PYTHON && !paths.packaged()) return process.env.LMZH_PYTHON;
+  const own = process.platform === 'win32'
+    ? path.join(paths.binDir(), 'skillspector', 'python', 'python.exe')
+    : path.join(paths.binDir(), 'skillspector', 'python', 'bin', 'python3');
+  return fs.existsSync(own) || process.platform === 'win32' ? own : 'python';
+};
 const installed = () => fs.existsSync(COLI) && fs.existsSync(path.join(DIR, 'colibri.exe'));
 // The folder for Colibri models: the user's pick, else the project's own models/colibri (git-ignored).
-const folder = () => settings.get().colibriFolder || path.join(paths.projectModels(), 'colibri');
+// (An installed LMZH has no project folder: then it is empty until the user picks one.)
+const folder = () => settings.get().colibriFolder || (paths.projectModels() ? path.join(paths.projectModels(), 'colibri') : '');
 
 function version() {
   try { return (fs.readFileSync(path.join(DIR, 'README-CUDA.txt'), 'utf8').match(/colibri (v[\d.]+)/) || [])[1] || ''; }
@@ -147,7 +159,7 @@ async function waitReady(port, key, my, deadline, logFile) {
     if (my !== token) throw new Error('cancelled');
     if (!child) throw new Error(reasonFromLog(logFile));
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/v1/models`, { headers: { Authorization: `Bearer ${key}` } });
+      const r = await fetch(`http://127.0.0.1:${port}/v1/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(5000) });
       if (r.ok) return;
     } catch { /* not listening yet */ }
     await new Promise((r) => setTimeout(r, 1000));
@@ -166,7 +178,7 @@ function stop() {
     const t = setTimeout(resolve, STOP_LIMIT_MS);
     c.once('exit', () => { clearTimeout(t); resolve(); });
     // The launcher starts the engine as its own child: end the tree by process id.
-    execFile('taskkill', ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true }, () => {});
+    execFile(sysProgram('taskkill'), ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true }, () => {});
   });
 }
 
@@ -189,15 +201,27 @@ async function start(logDir, model, ctx = 8192) {
     if (!m.ok) { set({ status: 'error', phase: '', error: noMemoryText(m) }); return state; }
   }
   set({ phase: 'loading' });
-  fs.mkdirSync(logDir, { recursive: true });
   const logFile = path.join(logDir, 'colibri.log');
-  const log = fs.openSync(logFile, 'w');
+  let log;
+  try { fs.mkdirSync(logDir, { recursive: true }); log = fs.openSync(logFile, 'w'); } catch (e) {
+    set({ status: 'error', phase: '', error: `LMZH could not write its log file: ${e.message}` });
+    return state;
+  }
   const c = spawn(python(), ['-I', COLI, 'serve', '--model', model, '--host', '127.0.0.1', '--port', String(port),
     '--api-key', key, '--ctx', String(ctx), '--auto-tier', '--cors-origin', 'app://lmzh', '--model-id', name],
   { cwd: DIR, env: ENV(), windowsHide: true, stdio: ['ignore', log, log] });
   child = c;
+  let logClosed = false;
+  const closeLog = () => { if (!logClosed) { logClosed = true; try { fs.closeSync(log); } catch { /* closed */ } } };
+  // Python could not be started: an error on the Colibri page, never a crash of LMZH.
+  c.on('error', (e) => {
+    closeLog();
+    if (child !== c) return;
+    child = null;
+    set({ status: 'error', phase: '', error: `Colibri could not start: ${e.message}` });
+  });
   c.on('exit', (code) => {
-    fs.closeSync(log);
+    closeLog();
     if (child !== c) return;
     child = null;
     set({ status: 'error', error: reasonFromLog(logFile) });
@@ -207,7 +231,7 @@ async function start(logDir, model, ctx = 8192) {
     if (my === token) set({ status: 'ready', phase: '' });
   } catch (e) {
     if (my !== token) return state;
-    const msg = e.message;
+    const msg = (/could not start/.test(state.error) && state.error) || e.message; // the program's own start error first
     await stop();
     set({ status: 'error', model: name, file: model, error: msg });
   }

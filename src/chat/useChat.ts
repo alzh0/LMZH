@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Attachment, EngineState, FoundPath, McpTool, SavedMessage, ToolUse } from '../lmzh';
 import { documents } from './attachments';
 import { errorText, streamReply, type Timings, type ToolCall, type Turn } from './stream';
-import { withDefaults, type ChatSettings } from './sampling';
+import { responseFormat, withDefaults, type ChatSettings } from './sampling';
 import { startVersion, switchVersion } from './versions';
 import { autoTitle } from './autoTitle';
 
@@ -225,7 +225,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       window.lmzh.skills.system().catch(() => ''),
       window.lmzh.mcp.tools().catch(() => [] as McpTool[]),
     ]);
-    const maker = /skill-maker/.test(system); // skill-maker is in use: it may save what it writes
+    const maker = /^- skill-maker(-copy(-\d+)?)?:/m.test(system); // skill-maker is in use: it may save what it writes
     const specs: unknown[] = [...(system ? SKILL_TOOLS : []), ...(maker ? [SAVE_SKILL_TOOL] : []), ...mcp.map((t) => t.spec)];
     return { system, specs, mcp };
   };
@@ -238,11 +238,16 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
    * once (they are only text); a tool from an MCP server runs only after the user allows it in
    * this chat (Allow this once / Always allow this tool in this chat / Don't allow).
    */
-  const useTool = async (c: ToolCall, mcp: McpTool[], run: Run): Promise<string> => {
+  const useTool = async (c: ToolCall, mcp: McpTool[], run: Run, signal?: AbortSignal, offered?: Set<string>, denied?: Set<string>): Promise<string> => {
+    // A tool the user said no to in this reply is not asked about again: the model gets the same answer.
+    if (denied?.has(c.name)) return 'The user already said no to this tool in this reply. Do not ask for it again: answer without it.';
+    // Only a tool that was offered in this reply is carried out (a model can write any name).
+    if (offered && !offered.has(c.name)) return `There is no tool named ${c.name}. Answer without it.`;
     let args: Record<string, unknown> = {};
     try { const a = JSON.parse(c.arguments || '{}'); if (a && typeof a === 'object') args = a; } catch { /* left empty */ }
     const id = `${c.id}-${nextId++}`;
-    const shown = (s: string) => (s.length > 4000 ? `${s.slice(0, 4000)}…` : s);
+    // What the card shows; the rest still reaches the model, and the card says how much.
+    const shown = (s: string) => (s.length > 4000 ? `${s.slice(0, 4000)}…\n(${s.length - 4000} more characters were sent to the model)` : s);
     const add = (t: Omit<ToolUse, 'id'>) => patchLast((m) => ({ ...m, tools: [...(m.tools ?? []), { id, ...t }] }));
     if (c.name === 'load_skill' || c.name === 'read_skill_file') {
       const name = String(args.name ?? '');
@@ -256,10 +261,14 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       const files = Array.isArray(args.files) ? args.files as { path?: unknown; content?: unknown }[] : [];
       const preview = files.map((f) => `── ${String(f?.path ?? '')} ──\n${String(f?.content ?? '')}`).join('\n\n');
       add({ kind: 'tool', name: c.name, label: `Save the new skill "${String(args.name ?? '')}" in LMZH`, args: preview || JSON.stringify(args, null, 2), status: 'asking' });
-      const answer = await new Promise<FileAnswer>((res) => { toolAskRef.current = res; });
+      if (signal?.aborted) return 'Stopped by the user.';
+      const answer = await new Promise<FileAnswer>((res) => {
+        toolAskRef.current = res;
+        signal?.addEventListener('abort', () => res('deny'), { once: true }); // Stop also answers the question
+      });
       toolAskRef.current = null;
       if (run.gone) return '';
-      if (answer === 'deny') { patchTool(id, { status: 'denied' }); return 'The user did not allow saving the skill. Do not try again unless they ask.'; }
+      if (answer === 'deny') { patchTool(id, { status: 'denied' }); denied?.add(c.name); return 'The user did not allow saving the skill. Do not try again unless they ask.'; }
       patchTool(id, { status: 'running' });
       try {
         const r = await window.lmzh.skills.saveNew({ name: String(args.name ?? ''), files: files.map((f) => ({ path: String(f?.path ?? ''), content: String(f?.content ?? '') })) });
@@ -283,14 +292,28 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     const chatId = idRef.current ?? '';
     let answer: FileAnswer = 'once';
     if (!(await window.lmzh.mcp.allowed(chatId, c.name))) {
-      answer = await new Promise<FileAnswer>((res) => { toolAskRef.current = res; });
+      if (run.gone || signal?.aborted) return 'Stopped by the user.';
+      answer = await new Promise<FileAnswer>((res) => {
+        toolAskRef.current = res;
+        signal?.addEventListener('abort', () => res('deny'), { once: true }); // Stop also answers the question
+      });
       toolAskRef.current = null;
       if (run.gone) return '';
-      if (answer === 'deny') { patchTool(id, { status: 'denied' }); return 'The user did not allow this tool. Answer without it, and say so briefly.'; }
+      if (answer === 'deny') {
+        patchTool(id, { status: 'denied' });
+        denied?.add(c.name);
+        return 'The user did not allow this tool. Do not ask for it again in this reply: answer without it, and say so briefly.';
+      }
     }
+    if (run.gone || signal?.aborted) { if (!run.gone) patchTool(id, { status: 'denied' }); return 'Stopped by the user.'; }
     patchTool(id, { status: 'running' });
-    const r = await window.lmzh.mcp.call(chatId, c.name, args, answer === 'always' ? 'always' : 'once')
-      .catch((e: unknown) => ({ ok: false, text: `The tool failed: ${e instanceof Error ? e.message : String(e)}` }));
+    // Stop ends the wait at once (a slow tool would otherwise hold the chat for up to two minutes).
+    const stopped = new Promise<{ ok: boolean; text: string }>((res) => {
+      const done = () => { window.lmzh.mcp.cancel().catch(() => {}); res({ ok: false, text: 'Stopped by the user.' }); };
+      if (signal?.aborted) done(); else signal?.addEventListener('abort', done, { once: true });
+    });
+    const r = await Promise.race([window.lmzh.mcp.call(chatId, c.name, args, answer === 'always' ? 'always' : 'once')
+      .catch((e: unknown) => ({ ok: false, text: `The tool failed: ${e instanceof Error ? e.message : String(e)}` })), stopped]);
     if (!run.gone) patchTool(id, { status: r.ok ? 'done' : 'error', result: shown(r.text) });
     return r.text;
   };
@@ -325,7 +348,8 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     try {
       if (run.gone) throw new Error('gone');
       // Skills and tools the model may use in this reply (none for Colibri, which has no tool calls).
-      const offer = eng.backend === 'colibri' ? { system: '', specs: [], mcp: [] as McpTool[] } : await toolOffer();
+      // A JSON answer format sends no tools, so no skill or tool text either (it would name tools the model lacks).
+      const offer = eng.backend === 'colibri' || responseFormat(settingsRef.current) ? { system: '', specs: [], mcp: [] as McpTool[] } : await toolOffer();
       const system = [everyRef.current.system, await pinnedText(), offer.system].filter(Boolean).join('\n\n');
       let convo: Turn[] = turns;
       let roundText = '';
@@ -338,18 +362,21 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
         if (!frame) frame = requestAnimationFrame(flush);
       };
       // The model may ask for tools; their answers go back to it, until it writes its reply.
+      const offeredNames = new Set((offer.specs as { function?: { name?: string } }[]).map((x) => String(x?.function?.name ?? '')));
+      const denied = new Set<string>(); // tools the user said no to in this reply: no longer offered
       for (let round = 0; ; round++) {
+        const specs = (offer.specs as { function?: { name?: string } }[]).filter((x) => !denied.has(String(x?.function?.name ?? '')));
         const r = await streamReply(eng, convo, settingsRef.current, system, everyRef.current.thinking, ctrl.signal, onDelta,
-          round < MAX_TOOL_ROUNDS ? offer.specs : []);
+          round < MAX_TOOL_ROUNDS ? specs as typeof offer.specs : []);
         timings = r.timings ?? timings;
-        if (!r.toolCalls.length) break;
+        if (!r.toolCalls.length || round >= MAX_TOOL_ROUNDS) break; // no tools after the last round, whatever the model writes
         if (frame) { cancelAnimationFrame(frame); flush(); }
         convo = [...convo, { role: 'assistant', content: roundText,
           tool_calls: r.toolCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }];
         if (roundText.trim()) pending.content += '\n\n';
         roundText = '';
         for (const c of r.toolCalls) {
-          const answer = await useTool(c, offer.mcp, run);
+          const answer = await useTool(c, offer.mcp, run, ctrl.signal, offeredNames, denied);
           if (run.gone || ctrl.signal.aborted) throw new Error('stopped');
           convo = [...convo, { role: 'tool', tool_call_id: c.id, content: answer }];
         }
@@ -379,8 +406,8 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
         }));
       }
     } finally {
+      if (abort.current === ctrl) abort.current = null; // the reply is done: Stop has nothing to stop now
       const energy = meter ? await window.lmzh.power.end(meter).catch(() => null) : null;
-      if (abort.current === ctrl) abort.current = null;
       if (!run.gone) {
         if (energy && energy.wh > 0) patchLast((m) => ({ ...m, energyWh: energy.wh }));
         end(run);
@@ -553,8 +580,18 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     const run = begin();
     if (!run) return;
     try {
-      const eng = await window.lmzh.engineStatus();
-      if (run.gone || eng.status !== 'ready') return;
+      let eng = await window.lmzh.engineStatus();
+      if (run.gone) return;
+      // Unloaded for being idle: load the same model again first (as sending does).
+      if (eng.status === 'idle' && eng.idleUnloaded) {
+        eng = await window.lmzh.loadModel(eng.idleUnloaded.file).catch((): EngineState => ({ ...eng, status: 'error', error: 'It did not load.' }));
+        if (run.gone) return;
+      }
+      if (eng.status !== 'ready') {
+        put((ms) => startVersion(ms, i, { ...newReply(), status: 'error', error: 'No model is loaded. Choose one from the model menu, then retry.' }));
+        await persist();
+        return;
+      }
       put((ms) => startVersion(ms, i, newReply()));
       const user = msgsRef.current[i - 1];
       if (target.notice && user?.role === 'user' && (!(await withNamedFiles(user, run)) || run.gone)) return;
@@ -592,14 +629,17 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
    * restarted (ensureStopped).
    */
   const [stopping, setStopping] = useState(false);
+  const stoppingRef = useRef(false); // one engine check at a time: a second Stop click never starts another
   const stop = useCallback(() => {
     if (permissionRef.current) { permissionRef.current('deny'); return; }
     if (toolAskRef.current) toolAskRef.current('deny'); // a tool question waiting: no, and the reply stops below
     const run = runRef.current;
     if (abort.current) {
       abort.current.abort();
+      if (stoppingRef.current) return;
+      stoppingRef.current = true;
       setStopping(true);
-      window.lmzh.ensureStopped(wroteRef.current).catch(() => null).finally(() => setStopping(false));
+      window.lmzh.ensureStopped(wroteRef.current).catch(() => null).finally(() => { stoppingRef.current = false; setStopping(false); });
       return;
     }
     if (!run) return;
@@ -628,7 +668,10 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     toolAskRef.current?.('deny');
     toolAskRef.current = null;
     switchingRef.current = false;
-    abort.current?.abort();
+    if (abort.current) {
+      abort.current.abort();
+      window.lmzh.ensureStopped(wroteRef.current).catch(() => null); // as Stop does, if the engine keeps writing
+    }
     abort.current = null;
     modelRef.current = '';
     settingsRef.current = st; setSettingsState(st);
@@ -642,6 +685,8 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   /** A new empty chat, inside a project when one is given. */
   const clear = useCallback((project: string | null = null) => reset([], null, 'New chat', defaults, project), [defaults]);
   const open = useCallback(async (id: string) => {
+    if (id === idRef.current) return; // already open: never cut off a reply that is being written
+    await saving.current; // the last save first, so the chat read below is complete
     const c = await window.lmzh.chats.get(id);
     if (!c) return;
     deletedRef.current.delete(id); // a chat brought back from the trash saves again

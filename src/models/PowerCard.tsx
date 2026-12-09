@@ -1,6 +1,6 @@
 // Power and heat: the graphics card's temperature, power use and load, live, and what the
 // replies cost in electricity at your own price per kWh.
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import type { PowerPrice, PowerStatus } from '../lmzh';
 
 const listeners = new Set<(p: PowerPrice) => void>();
@@ -110,14 +110,25 @@ export function PriceInputs() {
   const [value, setValue] = useState(String(price.perKwh));
   const [cur, setCur] = useState(price.currency);
   useEffect(() => { setValue(String(price.perKwh)); setCur(price.currency); }, [price]);
+  // Closing Settings while a field is focused removes it without a blur: save what was typed then too.
+  const latest = useRef({ value, cur, price, setPrice });
+  latest.current = { value, cur, price, setPrice };
+  useEffect(() => () => {
+    const l = latest.current;
+    const n = Number(l.value.replace(',', '.'));
+    const patch: { currency?: string; perKwh?: number } = {};
+    if (l.cur !== l.price.currency) patch.currency = l.cur;
+    if (l.value.trim() && Number.isFinite(n) && n >= 0 && n !== l.price.perKwh) patch.perKwh = n;
+    if (Object.keys(patch).length) l.setPrice(patch);
+  }, []);
   return (
       <div className="price-inputs">
-        <input className="text-input small" aria-label="Currency sign" value={cur} onChange={(e) => setCur(e.target.value)} onBlur={() => setPrice({ currency: cur })} />
+        <input className="text-input small" aria-label="Currency sign" value={cur} onChange={(e) => setCur(e.target.value)} onBlur={() => { if (cur.trim()) setPrice({ currency: cur }); else setCur(price.currency); }} />
         <input className="text-input small" inputMode="decimal" aria-label="Price per kWh" value={value} onChange={(e) => setValue(e.target.value)}
           onBlur={() => {
             // An empty or unreadable price keeps the old one (an empty field is not a price of 0).
             const n = Number(value.replace(',', '.'));
-            if (!value.trim() || !Number.isFinite(n) || n < 0) setValue(String(price.perKwh));
+            if (!value.trim() || !Number.isFinite(n) || n < 0 || n >= 100000) setValue(String(price.perKwh));
             else setPrice({ perKwh: n });
           }} />
         <span className="faint">per kWh</span>

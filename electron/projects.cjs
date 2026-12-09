@@ -11,12 +11,29 @@ const FILE_LIMIT = 1024 * 1024;   // 1 MB of text a file
 const FILES_MAX = 20;
 const dir = () => path.join(app.getPath('userData'), 'projects');
 
+/** Renames, trying again for a moment if Windows briefly holds the file (antivirus, the indexer). */
+function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      const until = Date.now() + 40 * (i + 1); while (Date.now() < until) { /* wait */ }
+    }
+  }
+}
+
 function fileFor(id) {
   if (!ID.test(String(id))) throw new Error('Bad project id');
   return path.join(dir(), `${id}.json`);
 }
 
-function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
+function readJson(f) {
+  for (let i = 0; ; i++) {
+    try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) {
+      if (e.code === 'ENOENT' || e instanceof SyntaxError || i >= 4) return null;
+      const until = Date.now() + 50 * (i + 1); while (Date.now() < until) { /* held for a moment (antivirus, the indexer) */ }
+    }
+  }
+}
 
 function cleanFile(f) {
   const name = path.basename(String(f?.name ?? '')).slice(0, 200);
@@ -50,7 +67,7 @@ function save(p) {
   fs.mkdirSync(dir(), { recursive: true });
   const tmp = `${fileFor(id)}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(full));
-  fs.renameSync(tmp, fileFor(id));
+  renameRetry(tmp, fileFor(id));
   return full;
 }
 
@@ -91,7 +108,10 @@ async function addFiles(win, id) {
   const r = await dialog.showOpenDialog(win, { title: 'Add files to the project', properties: ['openFile', 'multiSelections'] });
   if (r.canceled) return { project: p, skipped: [] };
   const { files, skipped } = readTextFiles(r.filePaths);
-  return { project: save({ ...p, files: [...p.files, ...files] }), skipped };
+  // A project keeps at most FILES_MAX files: the ones past that are named, never dropped silently.
+  const room = Math.max(0, FILES_MAX - p.files.length);
+  for (const f of files.slice(room)) skipped.push(`${f.name} (a project holds at most ${FILES_MAX} files)`);
+  return { project: save({ ...p, files: [...p.files, ...files.slice(0, room)] }), skipped };
 }
 
 module.exports = { list, get, save, remove, addFiles, readTextFiles, isText, FILE_LIMIT };

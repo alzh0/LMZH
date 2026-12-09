@@ -32,12 +32,27 @@ export function useShortcuts(a: ShortcutActions) {
       else if (ctrl && k === ',') act = a.settings;
       else if (ctrl && k === '/') act = a.list;
       else if (e.shiftKey && k === 'escape') act = a.focusBox;
-      else if (!ctrl && !e.shiftKey && k === 'escape') act = a.stop;
+      else if (!ctrl && !e.shiftKey && k === 'escape' && escapeMeansStop(e)) act = a.stop;
+      // The welcome screen, a report or the skill viewer keeps the keyboard: nothing opens hidden behind them.
+      if (act && act !== a.stop && document.querySelector('.welcome-modal, .report-modal, .skill-viewer')) return;
+      if (act === a.search && document.querySelector('.settings-modal')) return; // the sidebar search is behind Settings
       if (act) { e.preventDefault(); act(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [a]);
+}
+
+/**
+ * Escape stops the reply only when nothing else used it: a menu, a dialog or a field being edited
+ * (a rename, a search) closes or cancels on Escape instead, without stopping the answer.
+ */
+function escapeMeansStop(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing) return false;
+  if (document.querySelector('.menu, .select-menu, [role="dialog"], [aria-modal="true"]')) return false;
+  const t = e.target instanceof HTMLElement ? e.target : null;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || (t.tagName === 'TEXTAREA' && t.id !== 'composer-box'))) return false;
+  return true;
 }
 
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {

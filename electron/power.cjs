@@ -2,6 +2,7 @@
 // on this PC, and the energy each reply used (power x time, read every second while it writes).
 // Nothing here goes online.
 const { execFile } = require('node:child_process');
+const { sysProgram } = require('./sysprog.cjs');
 const settings = { get: () => require('./settings.cjs').get(), update: (p) => require('./settings.cjs').update(p) }; // loaded when used (tests run without Electron)
 
 const FIELDS = 'temperature.gpu,power.draw,power.limit,utilization.gpu,fan.speed,clocks.gr';
@@ -9,7 +10,7 @@ const FIELDS = 'temperature.gpu,power.draw,power.limit,utilization.gpu,fan.speed
 /** One reading: { tempC, watts, limitW, load, fan, clockMHz } or null without an NVIDIA card. */
 function sensors() {
   return new Promise((resolve) => {
-    execFile('nvidia-smi', [`--query-gpu=${FIELDS}`, '--format=csv,noheader,nounits'],
+    execFile(sysProgram('nvidia-smi'), [`--query-gpu=${FIELDS}`, '--format=csv,noheader,nounits'],
       { windowsHide: true, timeout: 4000 }, (err, out) => {
         if (err) return resolve(null);
         const n = String(out).split('\n')[0].split(',').map((s) => Number(s.trim()));
@@ -22,7 +23,7 @@ function sensors() {
 
 /** Adds the energy between two readings (trapezoid rule), in watt-hours. */
 function addEnergy(meter, watts, at) {
-  if (meter.lastAt) meter.wh += ((meter.lastW + watts) / 2) * ((at - meter.lastAt) / 3600000);
+  if (meter.lastAt && at - meter.lastAt <= 60000) meter.wh += ((meter.lastW + watts) / 2) * ((at - meter.lastAt) / 3600000);
   meter.lastW = watts; meter.lastAt = at;
   meter.peakW = Math.max(meter.peakW, watts);
 }
@@ -43,9 +44,10 @@ async function sample() {
   }
 }
 
-/** Starts measuring a reply; returns its id. */
+/** Starts measuring a reply; returns its id. A meter never runs longer than a reply can (6 hours). */
 function begin() {
   const id = nextId++;
+  for (const [k, m] of meters) if (Date.now() - m.started > 6 * 3600000) meters.delete(k); // its end was lost (a reload)
   meters.set(id, { started: Date.now(), wh: 0, lastW: 0, lastAt: 0, peakW: 0, peakC: 0 });
   if (!timer) { sample(); timer = setInterval(sample, 1000); }
   return id;
@@ -74,7 +76,7 @@ function setPrice(patch) {
   const now = price();
   const perKwh = Number(patch.perKwh);
   settings.update({ power: {
-    perKwh: Number.isFinite(perKwh) && perKwh >= 0 && perKwh < 100 ? perKwh : now.perKwh,
+    perKwh: Number.isFinite(perKwh) && perKwh >= 0 && perKwh < 100000 ? perKwh : now.perKwh,
     currency: typeof patch.currency === 'string' ? patch.currency.trim().slice(0, 4) : now.currency,
     show: typeof patch.show === 'boolean' ? patch.show : now.show,
   } });
@@ -87,4 +89,10 @@ async function status() {
   return { sensors: s, sessionWh, price: price() };
 }
 
-module.exports = { sensors, begin, end, status, price, setPrice, addEnergy };
+/** The window reloaded or closed: its replies ended without telling, so their meters stop. */
+function endAll() {
+  meters.clear();
+  if (timer) { clearInterval(timer); timer = null; }
+}
+
+module.exports = { sensors, begin, end, endAll, status, price, setPrice, addEnergy };

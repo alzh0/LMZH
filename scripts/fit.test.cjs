@@ -26,6 +26,22 @@ test('the plan numbers come from the last trial that fitted', () => {
   assert.strictEqual(p.splitLayers, 8);
 });
 
+test('with two graphics cards the plan adds up both cards', () => {
+  const log = [
+    'x |   - CUDA0 (RTX 4080) | 16275 = 15037 + (12000 = 11000 +     500 +     500) +      -3037 |',
+    'x |   - CUDA1 (RTX 4070) | 12000 = 11500 + ( 9000 =  8000 +     500 +     500) +      -2500 |',
+    'x |   - Host                |                    400 =   360 +       0 +      40                |',
+    'x common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4080): 30 layers ( 0 overflowing),  12000 MiB used,   3037 MiB free',
+    'x common_params_fit_impl:   - CUDA1 (NVIDIA GeForce RTX 4070): 20 layers ( 0 overflowing),   9000 MiB used,   2500 MiB free',
+  ].join('\n');
+  const p = fit.parseLog(log);
+  assert.strictEqual(p.gpuMB, 21000);
+  assert.strictEqual(p.freeMB, 26537);
+  assert.strictEqual(p.hostMB, 400);
+  assert.strictEqual(p.gpuLayers, 50);
+  assert.strictEqual(p.splitLayers, 0);
+});
+
 test('compact conversation memory turns flash attention on', () => {
   assert.deepStrictEqual(fit.memoryFlags({ kvCache: 'q8_0', flashAttn: 'off' }), ['-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0']);
   assert.deepStrictEqual(fit.memoryFlags({ kvCache: 'f16', flashAttn: 'auto' }), ['-fa', 'auto', '-ctk', 'f16', '-ctv', 'f16']);

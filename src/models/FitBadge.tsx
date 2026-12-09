@@ -5,8 +5,8 @@ import type { FitVerdict, HardwareSpecs, ToolsRating } from '../lmzh';
 import { gb } from './vram';
 
 const WORDS: Record<FitVerdict['level'], string> = {
-  fits: 'Fits on your GPU',
-  partly: 'Partly on your GPU',
+  fits: 'Fits on your graphics card',
+  partly: 'Partly on your graphics card',
   slow: 'Mostly in system memory',
   no: 'Too big for this PC',
 };
@@ -49,7 +49,7 @@ export function FitBadge({ fit }: { fit?: FitVerdict }) {
   if (fit.needsSpill) {
     return (
       <span className="fit-badge no" data-tip={fitSentence(fit)} aria-label="Too big for your graphics memory">
-        <span className="fit-dot" />Too big for your GPU
+        <span className="fit-dot" />Too big for your graphics card
       </span>
     );
   }
@@ -83,7 +83,7 @@ export function FitCheckCard() {
     const n = Number(size.replace(',', '.'));
     if (!(n > 0)) { setFit(null); return; }
     let live = true;
-    window.lmzh.checkFit(n, moe ? Number(total) : 0, moe ? Number(active) : 0).then((f) => { if (live) setFit(f); });
+    window.lmzh.checkFit(n, moe ? Number(total) : 0, moe ? Number(active) : 0).then((f) => { if (live) setFit(f); }, () => { if (live) setFit(null); });
     return () => { live = false; };
   }, [size, moe, total, active]);
 

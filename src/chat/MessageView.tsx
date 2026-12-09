@@ -22,7 +22,8 @@ function Act({ label, tip, icon, onClick, disabled, className = '' }: {
 }
 
 export type MessageActions = {
-  canAct: boolean; // a model is ready and nothing is streaming
+  canAct: boolean; // a reply can be asked for (a model is ready or loads on demand) and nothing is streaming
+  free: boolean; // nothing is streaming (versions and Branch need no model)
   onRetry: () => void;
   onEdit: (text: string) => void;
   onVersion: (k: number) => void;
@@ -59,7 +60,8 @@ function ToolRow({ t, a }: { t: ToolUse; a: MessageActions }) {
       <div className="files-ask tool-ask" role="group" aria-label="Allow this tool">
         <div className="files-ask-title">Use the tool {t.label}?</div>
         <pre className="tool-args mono">{t.args}</pre>
-        <div className="row-sub">The model asks to use this tool with what is shown above. The tool runs as a program on this PC.</div>
+        <div className="row-sub">The model asks to use this tool with what is shown above. The tool runs as a program on this PC. A file or
+          page the model has read can steer it into asking, so "Always allow" only tools that cannot do harm.</div>
         <div className="files-ask-actions">
           <button className="btn primary" onClick={() => a.onTool?.('once')}>Allow this once</button>
           <button className="btn" onClick={() => a.onTool?.('always')}>Always allow this tool in this chat</button>
@@ -88,9 +90,9 @@ function Versions({ m, a }: { m: Message; a: MessageActions }) {
   const k = versionShown(m);
   return (
     <span className="versions">
-      <button disabled={!a.canAct || k === 0} onClick={() => a.onVersion(k - 1)} title="Previous version" aria-label="Previous version">‹</button>
+      <button disabled={!a.free || k === 0} onClick={() => a.onVersion(k - 1)} title="Previous version" aria-label="Previous version">‹</button>
       <span>{k + 1} / {n}</span>
-      <button disabled={!a.canAct || k === n - 1} onClick={() => a.onVersion(k + 1)} title="Next version" aria-label="Next version">›</button>
+      <button disabled={!a.free || k === n - 1} onClick={() => a.onVersion(k + 1)} title="Next version" aria-label="Next version">›</button>
     </span>
   );
 }
@@ -183,7 +185,7 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
 
   if (m.role === 'user') return <UserMessage m={m} a={a} />;
 
-  const copy = () => window.lmzh.copy(m.content).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400); });
+  const copy = () => window.lmzh.copy(m.content).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400); }).catch(() => {});
   const waiting = m.status === 'streaming' && !m.content && !m.reasoning && !m.permission && !m.tools?.some((t) => t.status === 'asking');
   const where = (m.asked ?? []).map((f) => f.path);
 
@@ -225,7 +227,7 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
           <Versions m={m} a={a} />
           {m.content && <Act label={copied ? 'Copied' : 'Copy'} icon={copied ? <IconCheck /> : <IconCopy />} onClick={copy} className={copied ? 'done' : ''} />}
           <Act label="Retry" tip="Retry: ask again for a new version" icon={<IconRetry />} className="retry" disabled={!a.canAct} onClick={a.onRetry} />
-          {a.onBranch && <Act label="Branch" tip="Branch from here: a new chat with everything up to this answer (this chat stays as it is)" icon={<IconBranch />} className="branch" disabled={!a.canAct} onClick={a.onBranch} />}
+          {a.onBranch && <Act label="Branch" tip="Branch from here: a new chat with everything up to this answer (this chat stays as it is)" icon={<IconBranch />} className="branch" disabled={!a.free} onClick={a.onBranch} />}
           {m.tokensPerSec ? <span>{m.tokensPerSec.toFixed(0)} tokens/s · {m.tokens} tokens{m.energyWh && a.showEnergy ? ` · ${energyText(m.energyWh)}` : ''}</span> : null}
           {m.auto && m.model ? <span className="auto-tag" data-tip={m.auto}>Auto · {m.model}</span> : null}
         </div>

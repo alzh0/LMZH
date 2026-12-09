@@ -160,8 +160,9 @@ engine.onChange((st) => { if (st.status === 'loading') warmingUp = st.file; });
  */
 function recordSpeed(file, tps) {
   if (warmingUp === file) { warmingUp = ''; return false; }
-  const m = listModels().find((x) => x.file === file);
-  if (!m || m.load.mode !== 'auto' || !(tps > 0) || tps > 5000) return false;
+  // Only this model's own saved settings are read (no scan of every model folder after each reply).
+  const manual = settings.get().models?.[file]?.mode === 'manual';
+  if (!fs.existsSync(file) || manual || !(tps > 0) || tps > 5000) return false;
   const old = speeds()[file]?.tps;
   const next = old ? old * 0.6 + tps * 0.4 : tps;
   const stored = settings.get().speeds || {};
@@ -174,7 +175,11 @@ async function loadModel(file, force = false) {
   if (!m) throw new Error('That model is no longer in your model folders.');
   settings.update({ lastModel: file });
   // Already loaded alongside: it becomes the main model at once.
-  if (slots.has(file)) { const st = slots.swap(file); if (st) return st; }
+  if (slots.has(file)) {
+    const st = slots.swap(file);
+    if (st) return st;
+    await slots.unload(file); // still loading or stopped: never a second copy beside it
+  }
   await colibri.stop(); // Colibri runs alone
   return engine.load(LOGS, { name: m.name, file: m.file, ...m.load, layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' }, force);
 }
@@ -198,11 +203,29 @@ function loadStartModel() {
 function colibriArg(v, isFile = false) {
   const s = String(v || '');
   if (!s || s.startsWith('-')) throw new Error('Not a model.');
-  if (isFile && (!/^[A-Za-z]:\\.+\.gguf$/i.test(path.normalize(s)) || !fs.existsSync(s))) throw new Error('Choose a .gguf file on this PC.');
+  if (isFile && (!/^[A-Za-z]:\\.+\.gguf$/i.test(path.normalize(s)) || !fileaccess.localPath(s) || !fs.existsSync(s))) throw new Error('Choose a .gguf file on this PC.');
   return s;
 }
 
+/** True when a request comes from LMZH's own page (app://lmzh), never from anything else. */
+function fromApp(e) {
+  const url = e?.senderFrame?.url || '';
+  return url.startsWith('app://lmzh/');
+}
+
 function wire() {
+  // Every handler below answers only LMZH's own page.
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, fn) => handle(channel, (e, ...args) => {
+    if (!fromApp(e)) throw new Error('Not allowed.');
+    return fn(e, ...args);
+  });
+  ipcMain.handle('firewall:status', async () => ({ ...(await require('./firewall.cjs').status()), note: require('./internet.cjs').firewallNote() }));
+  ipcMain.handle('firewall:enforce', async () => {
+    const internet = require('./settings.cjs').internetAccess();
+    const r = await require('./firewall.cjs').apply(!internet); // set the rules to match the switch
+    return { ...r, ...(await require('./firewall.cjs').status()), note: require('./internet.cjs').firewallNote() };
+  });
   ipcMain.handle('copy', (_e, text) => { clipboard.writeText(String(text)); return true; });
   ipcMain.handle('engine:status', () => (colibri.active() ? colibri.status() : engine.status()));
   ipcMain.handle('engine:load', (_e, file, force) => loadModel(String(file), force === true));
@@ -262,6 +285,10 @@ function wire() {
   ipcMain.handle('report:save', (e, text, withShot, toFile) => report.save(BrowserWindow.fromWebContents(e.sender), text, withShot === true, toFile));
   ipcMain.handle('report:github', (_e, text, title, withShot) => report.github(text, title, withShot === true, !!process.env.LMZH_SELFTEST));
   // The LMZH Hub (ready, switched off until its repository is public).
+  ipcMain.handle('skills:files', (_e, id) => skills.files(String(id)));
+  ipcMain.handle('skills:fileText', (_e, id, rel) => skills.fileText(String(id), String(rel)));
+  ipcMain.handle('skills:reveal', (_e, id) => skills.reveal(String(id)));
+  ipcMain.handle('skills:duplicate', (_e, id) => skills.duplicate(String(id)));
   ipcMain.handle('skills:saveNew', (e, skill) => skills.saveNew(BrowserWindow.fromWebContents(e.sender), skill));
   ipcMain.handle('hub:status', () => hub.status());
   ipcMain.handle('hub:set', (_e, on) => hub.set(on === true));
@@ -296,10 +323,11 @@ function wire() {
   ipcMain.handle('engines:remove', (_e, id) => engines.remove(String(id)));
   engines.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engines:update', job); });
   ipcMain.handle('mcp:remove', (_e, id) => mcp.remove(String(id || '')));
-  ipcMain.handle('mcp:set', (_e, patch) => mcp.set(patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('mcp:set', (e, patch) => mcp.set(patch && typeof patch === 'object' ? patch : {}, BrowserWindow.fromWebContents(e.sender)));
   ipcMain.handle('mcp:tools', () => mcp.tools().map(({ key, serverName, tool, spec }) => ({ key, serverName, tool, spec })));
   ipcMain.handle('mcp:allowed', (_e, chatId, key) => mcp.alwaysAllowed(String(chatId || ''), String(key || '')));
   ipcMain.handle('mcp:call', (_e, chatId, key, args, answer) => mcp.call(String(chatId || ''), String(key || ''), args, String(answer || '')));
+  ipcMain.handle('mcp:cancel', () => mcp.cancelCalls());
   mcp.onChange((st) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('mcp:update', st); });
   ipcMain.handle('discover:search', (_e, q) => discover.search(String(q || '')));
   ipcMain.handle('discover:query', (_e, opts) => discover.query(opts || {}));

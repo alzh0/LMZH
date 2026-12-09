@@ -33,6 +33,7 @@ export async function readDropped(files: FileList | File[]): Promise<{ added: At
   const added: Attachment[] = [];
   const skipped: string[] = [];
   for (const f of Array.from(files)) {
+    try {
     if (IMAGE.test(f.name) || /^image\/(png|jpeg|webp|gif|bmp)$/.test(f.type)) {
       if (f.size > IMAGE_LIMIT) { skipped.push(`${f.name} (pictures up to 10 MB)`); continue; }
       added.push(await readImage(f));
@@ -43,13 +44,14 @@ export async function readDropped(files: FileList | File[]): Promise<{ added: At
     const text = new TextDecoder('utf-8').decode(bytes);
     if (bytes.includes(0) || text.includes('�')) { skipped.push(`${f.name} (not a text file)`); continue; }
     added.push({ name: f.name, text });
+    } catch { skipped.push(`${f.name} (cannot be read: a folder, or in use)`); }
   }
   return { added, skipped };
 }
 
 /** The documents block put before a message (and used for a project's files). */
 export function documents(list: Attachment[]): string {
-  return list.filter((a) => !a.image).map((a) => `<document name="${a.name.replace(/"/g, "'")}">\n${a.text}\n</document>`).join('\n\n');
+  return list.filter((a) => !a.image).map((a) => `<document name="${a.name.replace(/"/g, "'")}">\n${a.text.replace(/<\/document>/gi, '<\\/document>')}\n</document>`).join('\n\n');
 }
 
 /** The size of an attachment: its text, or its picture. */

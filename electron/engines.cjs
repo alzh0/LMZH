@@ -5,6 +5,7 @@
 // PC's graphics hardware and picks the best installed engine ("Automatic"), or the user's choice.
 // Engines not yet tested on real hardware of their kind are marked beta.
 const { execFile } = require('node:child_process');
+const { sysProgram } = require('./sysprog.cjs');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -82,8 +83,8 @@ async function gpus() {
   if (gpuCache) return gpuCache;
   let list = [];
   if (process.platform === 'win32') {
-    const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|$($_.DriverVersion)|$($_.PNPDeviceID)" }']);
+    const out = await run(sysProgram('powershell'), ['-NoProfile', '-NonInteractive', '-Command',
+      '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name)|$($_.DriverVersion)|$($_.PNPDeviceID)" }']);
     list = out.split(/\r?\n/).map((l) => l.trim().split('|')).filter((p) => p.length === 3 && /^PCI\\/i.test(p[2]))
       .map(([name, driver, pnp]) => ({ ...describe(name, (pnp.match(/VEN_([0-9A-F]{4})/i) || [])[1]), driver }));
   } else if (process.platform === 'linux') {
@@ -95,7 +96,23 @@ async function gpus() {
       return { ...describe(name, ids && ids[1]), driver: '' };
     });
   }
-  gpuCache = list;
+  // Nothing found: ask the NVIDIA driver itself, and on Linux the kernel's own list (a slow or
+  // blocked PowerShell at login must not leave LMZH on the processor for the whole session).
+  if (!list.length) {
+    const smi = await run(sysProgram('nvidia-smi'), ['-L']).catch(() => '');
+    list = smi.split(/\r?\n/).map((l) => l.match(/^GPU \d+: (.+?) \(UUID/)).filter(Boolean)
+      .map((m) => ({ ...describe(m[1], '10de'), driver: '' }));
+  }
+  if (!list.length && process.platform === 'linux') {
+    try {
+      for (const card of fs.readdirSync('/sys/class/drm').filter((n) => /^card\d+$/.test(n))) {
+        const vendor = fs.readFileSync(`/sys/class/drm/${card}/device/vendor`, 'utf8').trim().replace(/^0x/, '');
+        list.push({ ...describe(`Graphics card ${card}`, vendor), driver: '' });
+      }
+    } catch { /* no such folder */ }
+  }
+  // A failed look is not remembered: the next one tries again.
+  if (list.length) gpuCache = list;
   return list;
 }
 
@@ -171,7 +188,7 @@ function unpack(archive, dest) {
   return new Promise((resolve, reject) => {
     const done = (err) => (err ? reject(new Error('The engine could not be unpacked.')) : resolve());
     if (process.platform === 'win32') {
-      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      execFile(sysProgram('powershell'), ['-NoProfile', '-NonInteractive', '-Command',
         'Expand-Archive -LiteralPath $env:LMZH_ARCHIVE -DestinationPath $env:LMZH_DEST -Force'],
       { windowsHide: true, timeout: 600000, env: { ...process.env, LMZH_ARCHIVE: archive, LMZH_DEST: dest } }, done);
     } else {
@@ -198,7 +215,7 @@ async function download(id) {
   const e = ENGINES.find((x) => x.id === id);
   if (!offer || !e) throw new Error('That engine cannot be downloaded on this PC.');
   if (!settings.internetAccess()) throw new Error(OFFLINE_ERROR);
-  if (job && job.state === 'downloading') throw new Error('An engine is already downloading.');
+  if (job && (job.state === 'downloading' || job.state === 'unpacking')) throw new Error('An engine is already downloading.');
   if (installed(e)) return status();
   const base = downloadedDir();
   fs.mkdirSync(base, { recursive: true });
@@ -278,7 +295,23 @@ async function download(id) {
   return status();
 }
 
-function cancel() { if (job && job.state === 'downloading') job.ctrl.abort(); return true; }
+function cancel() { if (job && job.state === 'downloading') { job.ctrl.abort(); return true; } return false; } // unpacking cannot be stopped (Cancel is only shown while downloading)
+
+/**
+ * Leftovers of an engine download that LMZH quit during: half files, archives and unpack folders in
+ * LMZH's own engines folder (never anything else). Run when LMZH quits and when it starts.
+ */
+function cleanLeftovers() {
+  if (job && job.state === 'downloading') job.ctrl.abort();
+  const base = downloadedDir();
+  let names = [];
+  try { names = fs.readdirSync(base); } catch { return; }
+  for (const n of names) {
+    if (/\.(part|zip)$/i.test(n) || /\.unpacking$/i.test(n)) {
+      try { fs.rmSync(path.join(base, n), { recursive: true, force: true }); } catch { /* in use: next start */ }
+    }
+  }
+}
 
 /** Removes a downloaded engine (never one that ships with LMZH). */
 async function remove(id) {
@@ -291,4 +324,28 @@ async function remove(id) {
   return status();
 }
 
-module.exports = { ENGINES, gpus, status, refresh, set, server, fitTool, cpuServer, using, autoPick, suggest, describe, download, cancel, remove, onProgress };
+/**
+ * The environment for llama.cpp programs: the user's own LLAMA_* and HF_* variables are left out, so
+ * none of them can switch on a download, built-in tools or other options LMZH did not choose.
+ */
+function childEnv(extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(LLAMA_|HF_|HUGGING_?FACE)/i.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+
+/**
+ * For programs LMZH starts that are not llama.cpp (tool servers, Colibri): while Internet access is
+ * off, every proxy points at a closed local port and npm, pip and Hugging Face are told to stay
+ * offline. (Nothing changes while it is on.)
+ */
+function offlineEnv() {
+  if (require('./settings.cjs').internetAccess()) return {};
+  const dead = 'http://127.0.0.1:9';
+  return {
+    HTTPS_PROXY: dead, HTTP_PROXY: dead, ALL_PROXY: dead, https_proxy: dead, http_proxy: dead, all_proxy: dead,
+    NO_PROXY: '', no_proxy: '', npm_config_offline: 'true', PIP_NO_INDEX: '1', UV_OFFLINE: '1', HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
+  };
+}
+
+module.exports = { childEnv, offlineEnv, cleanLeftovers, ENGINES, gpus, status, refresh, set, server, fitTool, cpuServer, using, autoPick, suggest, describe, download, cancel, remove, onProgress };

@@ -22,7 +22,7 @@ const SORTS: { value: DiscoverSort; label: string }[] = [
   { value: 'smallest', label: 'Smallest first' }, { value: 'largest', label: 'Largest first' },
 ];
 const FILTERS: { key: keyof DiscoverFilters; label: string; options: { value: string; label: string }[] }[] = [
-  { key: 'fit', label: 'Fit', options: [{ value: 'any', label: 'Any fit' }, { value: 'fits', label: 'Fits on my GPU' }, { value: 'partly', label: 'Fits or partly' }, { value: 'colibri', label: 'Giants for Colibri' }] },
+  { key: 'fit', label: 'Fit', options: [{ value: 'any', label: 'Any fit' }, { value: 'fits', label: 'Fits on my graphics card' }, { value: 'partly', label: 'Fits or partly' }, { value: 'colibri', label: 'Giants for Colibri' }] },
   { key: 'size', label: 'Size', options: [{ value: 'any', label: 'Any size' }, { value: 'lt5', label: 'Under 5 GB' }, { value: '5to15', label: '5 to 15 GB' }, { value: '15to40', label: '15 to 40 GB' }, { value: 'gt40', label: 'Over 40 GB' }] },
   { key: 'quant', label: 'Quality', options: [{ value: 'any', label: 'Any quality' }, { value: '2', label: 'Q2 (smallest)' }, { value: '3', label: 'Q3' }, { value: '4', label: 'Q4 (common)' }, { value: '5', label: 'Q5' }, { value: '6', label: 'Q6' }, { value: '8', label: 'Q8' }, { value: '16', label: '16-bit (full)' }] },
   { key: 'license', label: 'License', options: [{ value: 'any', label: 'Any license' }, { value: 'open', label: 'Open source (Apache, MIT, BSD)' }, { value: 'apache-2.0', label: 'Apache 2.0' }, { value: 'mit', label: 'MIT' }] },
@@ -89,7 +89,8 @@ function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string;
           {!g.colibri && <MaxContextChip fit={g.fit} estimate />}
         </div>
         <button className="btn" disabled={gated || busy || starting || !folder || tooBig} onClick={start}
-          title={tooBig ? 'Too big for this PC' : 'Download into your model folder'}>Download</button>
+          title={!folder ? 'Choose a folder to save models in first (above the list)' : tooBig ? 'Too big for this PC' : busy ? 'A version of this model is downloading: wait for it to finish'
+            : gated ? 'This model asks you to accept its terms on Hugging Face first' : 'Download into your model folder'}>Download</button>
       </div>
       {err && <div className="note error">{err}</div>}
     </div>
@@ -111,6 +112,9 @@ function RepoCard({ r, folder, jobs }: { r: HubRepo; folder: string; jobs: Downl
         {count(r.downloads)} downloads · {count(r.likes)} likes · license: {r.license}
         {r.updated && ` · updated ${day(r.updated)}`}
       </div>
+      {(!r.license || r.license === 'unknown' || r.license === 'other') && (
+        <div className="note">Its license is not given here: read it on the model's Hugging Face page before you use the model.</div>
+      )}
       {r.gated && <div className="note">This model asks you to accept its terms on Hugging Face's site first, so LMZH cannot download it.</div>}
       <div className="hub-files">
         {shown.map((g) => <GroupRow key={g.name} g={g} repo={r.id} gated={r.gated} folder={folder} busy={busy} />)}
@@ -207,8 +211,9 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
       <div className="page-head">
         <div>
           <h2>Discover AI models</h2>
-          <p className="row-sub">Chat models from Hugging Face that LMZH can run (.gguf files only), with how well each one fits your PC.
-            Each model comes with its own license: check it before you use one.</p>
+          <p className="row-sub">Chat models from the Hugging Face Hub that LMZH can run (.gguf files only), with how well each one fits your PC.
+            Each model comes with its own license, shown with it: by downloading one you take on its license. LMZH is not
+            affiliated with Hugging Face, and the models are their makers' work, not LMZH's.</p>
         </div>
         {net.on && <button className="btn turn-off-net" onClick={onOpenSetting} title="Opens Settings › Privacy">Turn off internet access</button>}
       </div>
@@ -239,6 +244,12 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
                 <Select label="Save to folder" value={folder} onChange={setFolder}
                   options={folders.length ? folders.map((f) => ({ value: f, label: f })) : [{ value: '', label: 'Add a model folder on the Models page first' }]} /></span>
             </div>
+            {!folders.length && (
+              <div className="note discover-nofolder" role="alert">
+                <span>Downloads need a folder to save models in. Choose one (it becomes one of your model folders), and the Download buttons turn on.</span>
+                <button className="btn primary" onClick={async () => { const f = await window.lmzh.addModelFolder(); setFolders(f); setFolder((x) => x || f[0] || ''); }}>Choose a folder</button>
+              </div>
+            )}
             <p className="row-sub discover-net">Internet access is on. Turn it off in Settings › Privacy when you are done, if you want it off. Your downloaded models keep working offline.</p>
           </section>
           {jobs.length > 0 && <section className="card jobs-card"><div className="row-title">Downloads</div>{jobs.map((j) => <JobRow key={j.id} j={j} />)}</section>}

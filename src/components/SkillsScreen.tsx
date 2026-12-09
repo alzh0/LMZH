@@ -9,7 +9,7 @@ export function SkillsScreen({ onPrivacy }: { onPrivacy?: () => void }) {
       <div className="page-head">
         <div>
           <h2>Skills</h2>
-          <p className="row-sub">Skills and tools the model can use in your chats. Nothing is used until you add it, and every tool asks you first.</p>
+          <p className="row-sub">Skills and tools the model can use in your chats. Only skill-maker comes turned on; everything else is used once you add it, and every tool asks you first.</p>
         </div>
       </div>
       <ScannerCard Switch={Switch} />

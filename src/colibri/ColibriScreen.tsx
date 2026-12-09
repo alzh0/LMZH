@@ -40,25 +40,29 @@ function ModelRow({ m, engine, ctx, onChanged }: { m: ColibriModel; engine: Engi
   const loading = running && engine.status === 'loading';
   const ready = running && engine.status === 'ready';
 
+  const fail = (e: unknown) => setOut(String((e as Error)?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
   const doImport = async () => {
     setBusy('Preparing…');
-    const r = await window.lmzh.colibri.importGguf(m.path);
-    setBusy('');
-    setOut(r.code === 0 ? '' : r.out.slice(-1500));
-    onChanged();
+    try {
+      const r = await window.lmzh.colibri.importGguf(m.path);
+      setOut(r.code === 0 ? '' : r.out.slice(-1500));
+      onChanged();
+    } catch (e) { fail(e); } finally { setBusy(''); }
   };
   const doTune = async () => {
     setBusy('Measuring this PC with the model to find its fastest safe settings. This takes several minutes…');
-    const r = await window.lmzh.colibri.tune(m.path, ctx);
-    setBusy('');
-    setOut(r.code === 0 ? 'Saved: Colibri uses these settings from the next start.' : r.out.slice(-1500));
+    try {
+      const r = await window.lmzh.colibri.tune(m.path, ctx);
+      setOut(r.code === 0 ? 'Saved: Colibri uses these settings from the next start.' : r.out.slice(-1500));
+    } catch (e) { fail(e); } finally { setBusy(''); }
   };
   const doPlan = async () => {
     setBusy('Planning…');
-    const r = await window.lmzh.colibri.plan(m.path, ctx);
-    setBusy('');
-    setPlan(r.plan);
-    setOut(r.plan ? '' : r.text);
+    try {
+      const r = await window.lmzh.colibri.plan(m.path, ctx);
+      setPlan(r.plan);
+      setOut(r.plan ? '' : r.text);
+    } catch (e) { fail(e); } finally { setBusy(''); }
   };
 
   return (

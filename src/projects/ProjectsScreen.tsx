@@ -80,7 +80,7 @@ function ProjectPage({ id, api, chats, onBack, onNewChat, onOpenChat }: {
           </section>
           <div className="danger-zone">
             {confirmDelete
-              ? <>Delete this project? Its chats stay, as ordinary chats.
+              ? <>Delete this project? Its instructions and its copies of files go for good; its chats stay, as ordinary chats.
                   <button className="btn" onClick={() => setConfirmDelete(false)}>Keep</button>
                   <button className="btn danger" onClick={async () => { await window.lmzh.projects.remove(p.id); api.refresh(); onBack(); }}>Delete</button></>
               : <button className="btn" onClick={() => setConfirmDelete(true)}>Delete project</button>}
@@ -113,7 +113,7 @@ export function ProjectsScreen({ api, chats, openId, onOpenProject, onNewChat, o
       {naming && (
         <section className="card new-project">
           <input className="text-input" autoFocus aria-label="New project name" placeholder="Name your project" value={name}
-            onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') create(); if (e.key === 'Escape') setNaming(false); }} />
+            onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.nativeEvent.isComposing || e.repeat) return; if (e.key === 'Enter') create(); if (e.key === 'Escape') setNaming(false); }} />
           <div className="edit-actions">
             <button className="btn" onClick={() => setNaming(false)}>Cancel</button>
             <button className="btn primary" disabled={!name.trim()} onClick={create}>Create project</button>

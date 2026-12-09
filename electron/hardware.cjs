@@ -1,6 +1,7 @@
 // What this PC's hardware can do, read once from the PC's own tools (nvidia-smi and Windows'
 // memory list). Nothing here goes online. Used by the "Will it fit?" estimate.
 const { execFile } = require('node:child_process');
+const { sysProgram } = require('./sysprog.cjs');
 const os = require('node:os');
 
 const run = (cmd, args, ms = 6000) => new Promise((resolve) => {
@@ -90,7 +91,7 @@ async function readGpu() {
   const engines = require('./engines.cjs');
   const id = engines.using();
   if (id === 'cpu') return null;
-  const g = await run('nvidia-smi', ['--query-gpu=name,memory.total,clocks.max.memory', '--format=csv,noheader,nounits']);
+  const g = await run(sysProgram('nvidia-smi'), ['--query-gpu=name,memory.total,clocks.max.memory', '--format=csv,noheader,nounits']);
   const nvidia = g.split(/\r?\n/).map((l) => l.split(',').map((s) => s.trim())).filter((p) => p.length === 3 && p[0])
     .map(([name, total, clock]) => {
       const totalMB = Number(total) || 0;
@@ -114,7 +115,7 @@ async function specs() {
   if (cached && cachedFor === engineId) return cached;
   const gpu = await readGpu();
   const r = process.platform === 'win32'
-    ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    ? await run(sysProgram('powershell'), ['-NoProfile', '-NonInteractive', '-Command',
       'Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "$($_.ConfiguredClockSpeed),$($_.Speed)" }'], 10000)
     : '';
   const sticks = r.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);

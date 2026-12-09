@@ -1,4 +1,4 @@
-// "Unload the model when idle": frees the graphics card after a quiet while (off by default). The
+// "Unload the model when idle": frees the graphics card after a quiet while (on by default). The
 // next message loads the same model again.
 import { useEffect, useState } from 'react';
 import { Select } from '../components/Select';
@@ -7,7 +7,7 @@ const MINUTES = [5, 15, 30, 60, 120];
 const label = (m: number) => (m >= 60 ? `${m / 60} hour${m > 60 ? 's' : ''}` : `${m} minutes`);
 
 export function IdleRow() {
-  const [cfg, setCfg] = useState<{ on: boolean; minutes: number }>({ on: false, minutes: 30 });
+  const [cfg, setCfg] = useState<{ on: boolean; minutes: number }>({ on: true, minutes: 30 });
   useEffect(() => { window.lmzh.idle.get().then(setCfg); }, []);
   const set = async (p: { on?: boolean; minutes?: number }) => setCfg(await window.lmzh.idle.set(p));
   return (

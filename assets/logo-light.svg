@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="72" viewBox="0 0 360 72" role="img" aria-label="LM Manager LMZH">
+  <g transform="translate(36 37) scale(0.95)" fill="none" stroke="#4f46e5" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-26 -28V26H26"/><path d="M-10 -28H24L-6 14"/>
+  </g>
+  <text x="84" y="26" fill="#5c5852" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="500" letter-spacing="0.3">LM Manager</text>
+  <text x="82" y="62" fill="#1a1a1c" font-family="'DM Sans', Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="38" font-weight="700" letter-spacing="2">LMZH</text>
+</svg>

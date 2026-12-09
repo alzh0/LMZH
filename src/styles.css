@@ -57,7 +57,7 @@ button:disabled { cursor: default; }
 .new-chat { color: var(--text); font-weight: 600; }
 .new-chat .plus { width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; margin-left: -2px; }
 .new-chat .plus svg { width: 14px; height: 14px; }
-.sidebar-collapsed .label { display: none; }
+.sidebar-collapsed .sidebar .label { display: none; }
 .sidebar-collapsed .side-head { justify-content: center; padding-left: 0; }
 .search { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; margin: 6px 0 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); color: var(--faint); }
 .search input { border: 0; background: none; outline: none; font: inherit; color: var(--text); width: 100%; }
@@ -451,8 +451,8 @@ svg { shape-rendering: geometricPrecision; }
 .profile .gear { margin-left: auto; color: var(--muted); display: grid; place-items: center; }
 .profile:hover .gear { color: var(--text); }
 .sidebar-collapsed .side-head { justify-content: center; padding: 0; }
-.sidebar-collapsed .side-item, .sidebar-collapsed .search { justify-content: center; padding: 0; }
-.sidebar-collapsed .search input, .sidebar-collapsed .profile-name, .sidebar-collapsed .profile .offline-badge, .sidebar-collapsed .profile .gear { display: none; }
+.sidebar-collapsed .sidebar .side-item, .sidebar-collapsed .sidebar .search { justify-content: center; padding: 0; }
+.sidebar-collapsed .sidebar .search input, .sidebar-collapsed .profile-name, .sidebar-collapsed .profile .offline-badge, .sidebar-collapsed .profile .gear { display: none; }
 .toast { background: var(--raised); color: var(--text); border: 1px solid var(--composer-border); box-shadow: var(--shadow-pop); }
 
 /* Top bar: where you are (project / chat) on the left, preset and chat settings on the right. */
@@ -545,7 +545,7 @@ svg { shape-rendering: geometricPrecision; }
 .segmented button:hover:not(.on) { color: var(--text); }
 .segmented button.on { background: var(--seg-on); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
 .pill { font-weight: 500; background: var(--hover); color: var(--muted); padding: 4px 10px; }
-.text-input, .prompt-box, .port input, .setting select, .preset-name input { background: var(--bg); border-color: var(--border); border-radius: 8px; }
+.text-input, .prompt-box, .port input, .setting select, .preset-name input { background-color: var(--bg); border-color: var(--border); border-radius: 8px; }
 .text-input, .port input { height: 34px; }
 .page select, .side-panel select { appearance: none; height: 32px; padding: 0 32px 0 10px; border-radius: 8px; border: 1px solid var(--border); background-color: var(--bg); color: var(--text); font: 13.5px var(--ui); cursor: pointer;
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
@@ -936,6 +936,7 @@ button.side-section:hover { color: var(--text); }
 .skill-row .row-sub.mono { font-size: 12px; overflow-wrap: anywhere; }
 .row-actions { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; flex-wrap: wrap; }
 .mcp-form { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 10px; }
+.tools-own-note { color: color-mix(in srgb, var(--warn) 70%, var(--muted)); }
 .tools-warning { margin: 4px 0 12px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .error-text { color: var(--danger); }
 .chip.mcp-ready { color: var(--ok); }
@@ -1061,3 +1062,105 @@ button.side-section:hover { color: var(--text); }
 .hub-card .hub-item { border-top: 1px solid var(--border); }
 .hub-card .hub-offline .link-btn { padding: 0; display: inline; }
 .hub-card .hub-msg { margin-top: 8px; }
+.discover-nofolder { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; color: var(--text); }
+.discover-nofolder .btn { flex: none; }
+/* Internet used only as allowed: the accent colour, neither all-clear green nor warning amber */
+.privacy-status.allowed .privacy-dot { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); }
+.privacy-result.allowed .privacy-result-head { color: var(--accent); }
+
+/* Ask the helper (sidebar footer, only while the Helper AI is on) */
+.helper-ask { flex: none; margin-left: auto; display: inline-flex; }
+.helper-ask + .gear-btn { margin-left: 0; }
+.helper-ask-btn { color: var(--muted); }
+.helper-ask-btn.on, .helper-ask-btn:hover { color: var(--accent); }
+.helper-ask-pop { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 50; padding: 10px; border-radius: 12px;
+  background: var(--raised); border: 1px solid var(--composer-border); box-shadow: var(--shadow-pop); color: var(--text); font: 13px/1.45 var(--ui);
+  display: flex; flex-direction: column; gap: 8px; animation: pop .16s var(--ease-out) both; }
+.helper-ask-head { font-weight: 600; font-size: 12.5px; }
+.helper-ask-head .faint { font-weight: 400; margin-left: 4px; }
+.helper-ask-row { display: flex; gap: 6px; }
+.helper-ask-row input { flex: 1; min-width: 0; font: inherit; padding: 6px 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.helper-ask-row input:focus { outline: none; border-color: var(--accent); }
+.helper-ask-go { flex: none; width: 30px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; font: inherit; }
+.helper-ask-go:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }
+.helper-ask-go:disabled { opacity: .5; cursor: default; }
+.helper-ask-answer { max-height: 220px; overflow: auto; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The setting a link brought you to: the sidebar's chosen-item colour for a moment, then it fades */
+.settings-content .row, .settings-content .setting { transition: background-color .8s ease, box-shadow .8s ease; border-radius: 10px; }
+.settings-content .setting-flash { background-color: var(--active); box-shadow: inset 2px 0 0 var(--accent); transition: background-color .25s ease, box-shadow .25s ease; }
+
+/* Selecting: only real content. Menus, buttons, labels, chips, headings and the logo are not selectable
+   (as in a desktop app); messages, code, answers, logs and fields are. */
+body { -webkit-user-select: none; user-select: none; cursor: default; }
+.md, .bubble, .think-body, .codeblock pre, pre, code, .tool-args, .tool-result, .attach-preview, .report-preview pre,
+.privacy-log .mono, .cmd-note-line, .explain-answer, .helper-ask-answer, .msg .note, .model-path, .edit-box,
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; cursor: auto; }
+.codeblock .codehead, .msg-actions, .user-actions { -webkit-user-select: none; user-select: none; }
+input, textarea { cursor: text; }
+button, button * { cursor: pointer; }
+button:disabled, button:disabled * { cursor: default; }
+/* Pictures and links cannot be dragged out of the window. */
+img, svg, a { -webkit-user-drag: none; }
+
+/* A skill's files (Skills page › View) */
+.skill-viewer { width: min(980px, 94vw); height: min(680px, 88vh); display: flex; flex-direction: column; background: var(--modal, var(--surface));
+  border: 1px solid var(--composer-border, var(--border)); border-radius: 18px; box-shadow: var(--shadow-pop, var(--shadow)); animation: pop .2s var(--ease-out) both; }
+.skill-viewer-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.skill-viewer-head h2 { margin: 0; font-size: 17px; font-family: var(--mono, monospace); }
+.skill-viewer-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.skill-viewer-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); }
+.skill-files { border-right: 1px solid var(--border); padding: 8px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.skill-files .side-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.skill-file-text { margin: 0; padding: 14px 18px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.55 var(--mono, Consolas, monospace); -webkit-user-select: text; user-select: text; cursor: auto; }
+@media (max-width: 700px) { .skill-viewer-body { grid-template-columns: 1fr; } .skill-files { border-right: 0; border-bottom: 1px solid var(--border); max-height: 120px; } }
+
+/* ---- Layout fixes: menus and tips are never cut off, long text wraps, right-to-left text reads right ---- */
+/* Lists keep their rounded corners without clipping the menus and tips inside them. */
+.list-card { overflow: visible; }
+.list-card > :first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.list-card > :last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+/* Long tips wrap at a readable width instead of running off the window. */
+[data-tip]::after { white-space: normal; width: max-content; max-width: 280px; line-height: 1.35; text-align: left; }
+/* Drop-down menus are as wide as their longest choice (within the window). */
+.select-menu { width: max-content; max-width: min(460px, 90vw); }
+/* A long command answer scrolls instead of pushing the chat away; the "/" menu fits short windows. */
+.cmd-note { max-height: 40vh; overflow-y: auto; }
+.slash-menu { max-height: min(300px, 40vh); }
+/* Long words, links, paths and wide tables in answers stay inside the chat. */
+.md { overflow-wrap: anywhere; }
+.md table { display: block; max-width: 100%; overflow-x: auto; }
+/* Arabic and other right-to-left text: each paragraph follows its own direction. */
+.md p, .md li, .md h1, .md h2, .md h3, .md h4, .md blockquote, .md td, .md th, .bubble, .think-body { unicode-bidi: plaintext; text-align: start; }
+/* Settings rows: straight dividers; the highlighted row keeps its text off the accent bar. */
+.settings-content .row, .settings-content .setting { border-radius: 0; }
+.settings-content .setting-flash { border-radius: 10px; padding-left: 10px; padding-right: 10px; }
+/* Long names shorten with "…" instead of breaking the top bar or the model button. */
+.model-picker { max-width: 360px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project-pill { max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.row-sub, .job-row .row-sub, .skill-row .row-title { overflow-wrap: anywhere; }
+.model-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+/* Error text and paths can be selected and copied (into a report, say). */
+.note.error, .error-text, .hint.error, .files-list .mono, .row-sub.mono, .job-row .row-sub, .cmd-note.error .cmd-note-line {
+  -webkit-user-select: text; user-select: text; cursor: auto; }
+/* Narrow windows: Chat settings opens over the chat instead of squeezing it. */
+@media (max-width: 1000px) {
+  .chat-wrap { position: relative; }
+  .side-panel { position: absolute; top: 0; right: 0; bottom: 0; z-index: 20; box-shadow: var(--shadow-pop); max-width: 90%; }
+}
+/* The privacy footnote shortens its text, not its tip. */
+.composer-under .footnote { overflow: visible; min-width: 0; display: flex; align-items: center; }
+.composer-under .footnote .footnote-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Typing in Arabic (or any right-to-left language) starts from the right. */
+textarea, input:not([type]), input[type="text"], input[type="search"] { unicode-bidi: plaintext; text-align: start; }
+.menu.small.up { top: auto; bottom: 32px; }
+/* Settings in a narrow window: a row's control moves under its text instead of squeezing it. */
+@media (max-width: 860px) {
+  .settings-content .row { flex-wrap: wrap; }
+  .settings-content .row > :first-child { flex: 1 1 200px; min-width: 0; }
+}
+
+/* Reduced motion (Windows "Show animations" off): menus, dialogs and Settings only fade, never scale. */
+@media (prefers-reduced-motion: reduce) {
+  @keyframes pop { from { opacity: 0; } to { opacity: 1; } }
+}

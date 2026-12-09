@@ -37,22 +37,22 @@ function hintFor(engine: EngineState): string {
 
 type Props = {
   engine: EngineState; chat: ReturnType<typeof useChat>; models: ModelsApi;
-  onManage: () => void; onModelSettings: () => void; onPrivacy: () => void; onSaveDefault: (s: ChatSettings) => Promise<void>; presets: PresetsApi; prefs: PrefsApi;
+  onManage: () => void; onModelSettings: () => void; onPrivacy: () => void; onFileSetting?: () => void; onPrivacyProof?: () => void; onSaveDefault: (s: ChatSettings) => Promise<void>; presets: PresetsApi; prefs: PrefsApi;
   project: { id: string; name: string } | null; onOpenProject: (id: string) => void; title: string;
   onSkills: () => void; onListChanged: () => void; onReport?: () => void;
 };
 
-export function ChatScreen({ engine, chat, models, onManage, onModelSettings, onPrivacy, onSaveDefault, presets, prefs, project, onOpenProject, title, onSkills, onListChanged, onReport }: Props) {
+export function ChatScreen({ engine, chat, models, onManage, onModelSettings, onPrivacy, onFileSetting, onPrivacyProof, onSaveDefault, presets, prefs, project, onOpenProject, title, onSkills, onListChanged, onReport }: Props) {
   const [panel, setPanel] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [notice, setNotice] = useState('');
   const [dragging, setDragging] = useState(false);
   const [cmdNote, setCmdNote] = useState<CommandNote | null>(null);
-  useEffect(() => { setAttachments([]); setNotice(''); }, [chat.chatId]);
+  useLayoutEffect(() => { setAttachments([]); setNotice(''); setCmdNote(null); stick.current = true; setAway(false); }, [chat.chatId]);
   const onCommand = async (name: string, arg: string) => {
     setCmdNote(null);
     try {
-      setCmdNote(await runCommand({ chat, engine, models, onManage, onSkills, onPrivacy, onReport, onListChanged }, name, arg));
+      setCmdNote(await runCommand({ chat, engine, models, onManage, onSkills, onPrivacy, onFileSetting: onFileSetting ?? onPrivacy, onReport, onListChanged, onProgress: setCmdNote }, name, arg));
     } catch (e) {
       setCmdNote({ title: `/${name}`, lines: [String((e as Error).message || e)], error: true });
     }
@@ -82,7 +82,15 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
     const el = list.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [chat.messages]);
-  useEffect(() => { stick.current = true; }, [chat.messages.length]);
+  // Follow the end of the chat when something new arrives (a message sent, a reply started), not when
+  // an older message's version arrows change how many messages follow it.
+  const prevLen = useRef(0);
+  useEffect(() => {
+    const n = chat.messages.length;
+    const last = chat.messages[n - 1];
+    if (n > prevLen.current && (prevLen.current === 0 || last?.role === 'user' || last?.status === 'streaming')) stick.current = true;
+    prevLen.current = n;
+  }, [chat.messages.length]);
 
   // Power and heat: this chat's electricity, from each reply's measured energy.
   const power = usePowerPrice();
@@ -120,7 +128,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
         thinking={prefs.prefs.thinking} onThinking={(on) => prefs.set({ thinking: on })}
         styles={allStyles(prefs.prefs)} style={prefs.prefs.style} onStyle={(id) => prefs.set({ style: id })} />
       <div className="composer-under">
-        <button className="footnote privacy-link" onClick={onPrivacy} data-tip="See the proof: every connection LMZH makes">Runs on this PC only. Nothing leaves your computer.</button>
+        <button className="footnote privacy-link" onClick={onPrivacyProof ?? onPrivacy} data-tip="See the proof: every connection LMZH makes"><span className="footnote-text">Runs on this PC only. Nothing leaves your computer.</span></button>
         <ModelPicker engine={engine} api={models} onManage={onManage} onSettings={onModelSettings} />
       </div>
     </div>
@@ -130,7 +138,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
     <div className="chat-wrap">
     <div className={`chat ${dragging ? 'dragging' : ''}`}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
-      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
       onDrop={onDrop}>
       {dragging && <div className="drop-hint">Drop text files or pictures to add them to your message</div>}
       <header className="topbar">
@@ -157,9 +165,10 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
           <div className="messages" ref={list} onScroll={onScroll}>
             <div className="thread">{chat.messages.map((m, i) => (
               <MessageView key={m.id} m={m} a={{
-                canAct: engine.status === 'ready' && !chat.busy,
+                canAct: (engine.status === 'ready' || autoReady || !!engine.idleUnloaded) && !chat.busy,
+                free: !chat.busy,
                 onRetry: () => chat.retry(i), onEdit: (t) => chat.edit(i, t), onVersion: (k) => chat.showVersion(i, k), showEnergy: power.price.show,
-                onFiles: chat.answerFiles, onFileSetting: onPrivacy, onTool: chat.answerTool, pinned: chat.pinned, onPin: chat.setPin,
+                onFiles: chat.answerFiles, onFileSetting: onFileSetting ?? onPrivacy, onTool: chat.answerTool, pinned: chat.pinned, onPin: chat.setPin,
                 onBranch: m.role === 'assistant' && m.status !== 'streaming' ? () => { chat.branchFrom(i).then(() => onListChanged()); } : undefined,
               }} />
             ))}</div>

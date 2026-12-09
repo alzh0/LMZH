@@ -2,10 +2,18 @@
 // open connection of LMZH's own processes (the app, its window, the engines) as Windows lists
 // them. It only watches and reads; what is allowed stays decided by netguard.cjs alone.
 const { execFile } = require('node:child_process');
+const { sysProgram } = require('./sysprog.cjs');
 
 const started = Date.now();
 const counts = { local: 0, outside: 0, blocked: 0, app: 0 };
 const recent = []; // the last web requests: { time, kind, target }
+const sites = new Map(); // every internet host the window asked for since the start -> times asked
+let offAt = 0; // when Internet access was last turned off (0: not turned off this session)
+/** Internet access was turned on or off (internet.cjs tells it). */
+function internetChanged(on) { offAt = on ? 0 : Date.now(); }
+
+// The short-lived programs the check itself starts to read Windows' (or Linux's) lists.
+const HELPERS = /^(powershell|conhost|netstat|ps|ss)(\.exe)?$/i;
 const MAX_RECENT = 60;
 const THIS_PC = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -17,6 +25,7 @@ function record(url, allowed) {
   const local = THIS_PC.has(u.hostname.toLowerCase());
   const kind = !allowed ? 'blocked' : local ? 'local' : 'outside';
   counts[kind]++;
+  if (kind === 'outside') sites.set(u.hostname.toLowerCase(), (sites.get(u.hostname.toLowerCase()) || 0) + 1);
   // Host and path only: never the query, which can hold keys.
   recent.push({ time: Date.now(), kind, target: `${u.host}${u.pathname}`.slice(0, 120) });
   if (recent.length > MAX_RECENT) recent.shift();
@@ -35,7 +44,7 @@ async function processRows() {
     return out.split(/\r?\n/).map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
       .map(([, pid, parent, age, name]) => ({ pid: Number(pid), parent: Number(parent), name, born: now - Number(age) }));
   }
-  const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  const out = await run(sysProgram('powershell'), ['-NoProfile', '-NonInteractive', '-Command',
     'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|$(if ($_.CreationDate) { $_.CreationDate.Ticks } else { 0 })" }'], 15000);
   return out.split(/\r?\n/).map((l) => l.trim().split('|')).filter((r) => r.length === 4)
     .map(([pid, parent, name, born]) => ({ pid: Number(pid), parent: Number(parent), name, born: Number(born) || 0 }));
@@ -116,30 +125,80 @@ let treeCache = { at: 0, tree: null };
 async function connections(fresh = false) {
   if (fresh || !treeCache.tree || Date.now() - treeCache.at > 10000) treeCache = { at: Date.now(), tree: await processTree() };
   const tree = treeCache.tree;
-  const all = process.platform === 'win32' ? parseNetstat(await run('netstat.exe', ['-ano'], 10000)) : parseSs(await run('ss', ['-tunapH'], 10000));
+  const all = process.platform === 'win32' ? parseNetstat(await run(sysProgram('netstat'), ['-ano'], 10000)) : parseSs(await run('ss', ['-tunapH'], 10000));
   const mine = all.filter((c) => tree.has(c.pid)).map((c) => ({ ...c, process: tree.get(c.pid) }));
-  return { processes: [...tree.entries()].map(([pid, name]) => ({ pid, name })), connections: mine };
+  const procs = [...tree.entries()].map(([pid, name]) => ({ pid, name, helper: HELPERS.test(name) }));
+  return { processes: procs, connections: mine };
 }
 
 /** The live panel: this session's requests and the connections now. */
 async function live(internetOn) {
   const now = await connections();
+  const outsideNow = now.connections.filter((c) => c.where !== 'this-pc').length;
   return {
     since: started, internetOn, counts: { ...counts }, recent: recent.slice(-20).reverse(),
-    connections: now.connections.length,
-    outsideNow: now.connections.filter((c) => c.where !== 'this-pc').length,
+    connections: now.connections.length, outsideNow, offAt,
+    verdict: verdict(internetOn, outsideNow, null),
   };
+}
+
+/**
+ * The plain verdict: 'sealed' (nothing left this PC), 'allowed' (LMZH used the internet only for
+ * what it is for, while Internet access was on), or 'warning' (a connection while it is off, or a site
+ * LMZH has no reason to use). `named` = the outside connections with their sites, when known.
+ */
+function verdict(internetOn, outsideNow, named) {
+  const unknownSite = [...sites.keys()].some((h) => !purpose(h));
+  const unnamed = named ? named.some((c) => c.where === 'outside' && !c.site) : false;
+  if (counts.outside === 0 && outsideNow === 0) return 'sealed';
+  if ((!internetOn && outsideNow > 0) || unknownSite || unnamed) return 'warning';
+  return 'allowed';
+}
+
+/** What LMZH uses a site for, in plain words. */
+function purpose(host) {
+  if (/(^|\.)(huggingface\.co|hf\.co)$/.test(host)) return 'Discover';
+  if (/(^|\.)(github\.com|githubusercontent\.com)$/.test(host)) return 'engine downloads';
+  return '';
+}
+
+/**
+ * Names the open connections: each internet site LMZH asked for is looked up (the PC's own name
+ * lookup, which it has already cached), and a connection to one of its addresses gets that name.
+ */
+async function nameConnections(list) {
+  // Offline: no name lookups at all (a lookup can ask a DNS server outside this PC).
+  if (!require('./settings.cjs').internetAccess()) return list;
+  const dns = require('node:dns').promises;
+  const byIp = new Map();
+  await Promise.all([...sites.keys()].slice(0, 40).map(async (host) => {
+    try {
+      for (const a of await dns.lookup(host, { all: true })) {
+        const ip = a.address.toLowerCase();
+        // An address shared by several sites (a CDN) names none of them: the connection stays unnamed.
+        byIp.set(ip, byIp.has(ip) && byIp.get(ip) !== host ? null : host);
+      }
+    } catch { /* not found now */ }
+  }));
+  return list.map((c) => {
+    const ip = hostOf(c.remote).replace(/^\[|\]$/g, '').toLowerCase();
+    const host = byIp.get(ip);
+    return host ? { ...c, site: `${host}${purpose(host) ? ` (${purpose(host)})` : ''}` } : c;
+  });
 }
 
 /** The one-click check: reads everything fresh and gives a verdict with the details behind it. */
 async function check(internetOn) {
   const now = await connections(true);
+  now.connections = await nameConnections(now.connections);
   const outsideNow = now.connections.filter((c) => c.where !== 'this-pc');
   const sealed = counts.outside === 0 && outsideNow.length === 0;
   return {
-    time: Date.now(), since: started, internetOn, sealed, counts: { ...counts },
+    time: Date.now(), since: started, internetOn, sealed, counts: { ...counts }, offAt,
+    verdict: verdict(internetOn, outsideNow.length, outsideNow),
     processes: now.processes, connections: now.connections, outsideNow,
+    sites: [...sites.entries()].map(([host, n]) => ({ host, requests: n, purpose: purpose(host) })),
   };
 }
 
-module.exports = { record, live, check, parseNetstat, parseSs, processTree };
+module.exports = { record, live, check, parseNetstat, parseSs, processTree, internetChanged, purpose };

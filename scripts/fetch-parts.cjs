@@ -24,7 +24,23 @@ const PARTS = {
   colibriCuda: [`${COLIBRI}/colibri-v2.4.0-windows-x86_64-cuda.zip`, '1bb0f3ace32143b065bd07184d8a32d958c401c075325916d49ba791053454b3'],
   python: ['https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip', '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'],
   helper: ['https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf', 'bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517'],
+  // LMZH's own Node.js and uv for tool servers (scripts/runtimes.cjs checks the same values again).
+  node: ['https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip', '879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53'],
+  uv: ['https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-pc-windows-msvc.zip', 'b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a'],
 };
+
+/** LMZH's own Node.js, Python and uv for tools (bin/node, bin/python, bin/uv), made by scripts/runtimes.cjs. */
+async function runtimes() {
+  if (['node/node.exe', 'python/python.exe', 'uv/uv.exe'].every((f) => fs.existsSync(path.join(root, 'bin', f)))) return;
+  const place = (file, rel) => {
+    const to = path.join(root, 'tools', 'dl', rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    if (!fs.existsSync(to)) fs.copyFileSync(file, to);
+  };
+  place(await get('node'), path.join('node-v26.15.0', 'node-v26.15.0-win-x64.zip'));
+  place(await get('uv'), path.join('uv-0.13.13', 'uv-x86_64-pc-windows-msvc.zip'));
+  execFileSync(process.execPath, [path.join(__dirname, 'runtimes.cjs')], { stdio: 'inherit' });
+}
 
 const sha256 = (file) => new Promise((resolve, reject) => {
   const h = crypto.createHash('sha256');
@@ -96,6 +112,7 @@ async function main(target) {
     process.exit(2);
   }
   await skillspector();
+  await runtimes(); // after the scanner's Python, which LMZH's own Python is copied from
   await helper();
   console.log('parts ready');
 }

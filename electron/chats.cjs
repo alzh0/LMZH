@@ -11,13 +11,28 @@ const dir = () => path.join(app.getPath('userData'), 'chats');
 const trash = () => path.join(dir(), '.trash');
 const ID = /^[a-z0-9-]{8,64}$/;
 
+/** Renames, trying again for a moment if Windows briefly holds the file (antivirus, the indexer). */
+function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(from, to); return; } catch (e) {
+      if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      const until = Date.now() + 40 * (i + 1); while (Date.now() < until) { /* wait */ }
+    }
+  }
+}
+
 function fileFor(id, inTrash = false) {
   if (!ID.test(String(id))) throw new Error('Bad chat id');
   return path.join(inTrash ? trash() : dir(), `${id}.json`);
 }
 
 function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  for (let i = 0; ; i++) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
+      if (e.code === 'ENOENT' || e instanceof SyntaxError || i >= 4) return null;
+      const until = Date.now() + 50 * (i + 1); while (Date.now() < until) { /* held for a moment (antivirus, the indexer) */ }
+    }
+  }
 }
 
 /** The skills pinned in a chat: plain skill names, at most 10 (null when not given). */
@@ -29,7 +44,10 @@ function cleanPins(v) {
 /** Keeps only known chat settings, as numbers in sane ranges. */
 function cleanSettings(s) {
   if (!s || typeof s !== 'object') return null;
-  const num = (v, lo, hi, d) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : d);
+  const num = (v, lo, hi, d) => {
+    const n = v === null || v === '' || typeof v === 'boolean' ? NaN : Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+  };
   return {
     systemPrompt: String(s.systemPrompt ?? '').slice(0, 20000),
     temperature: num(s.temperature, 0, 2, 0.8),
@@ -66,7 +84,7 @@ function save(chat) {
   const full = {
     id,
     title: String(chat.title || 'New chat').slice(0, 200),
-    starred: !!chat.starred,
+    starred: typeof chat.starred === 'boolean' ? chat.starred : !!old?.starred,
     createdAt: old?.createdAt || now,
     updatedAt: chat.touch === false && old ? old.updatedAt : now,
     model: chat.model || old?.model || '',
@@ -75,10 +93,10 @@ function save(chat) {
     projectId: typeof chat.projectId === 'string' && ID.test(chat.projectId) ? chat.projectId : old?.projectId || null,
     pinnedSkills: cleanPins(chat.pinnedSkills) ?? old?.pinnedSkills ?? [],
   };
-  fs.mkdirSync(dir(), { recursive: true });
+  fs.mkdirSync(dir(), { recursive: true, mode: 0o700 });
   const tmp = `${fileFor(id)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(full));
-  fs.renameSync(tmp, fileFor(id));
+  fs.writeFileSync(tmp, JSON.stringify(full), { mode: 0o600 }); // this user only (Linux)
+  renameRetry(tmp, fileFor(id));
   return summary(full);
 }
 
@@ -96,7 +114,7 @@ function update(id, patch) {
 function remove(id) {
   fs.mkdirSync(trash(), { recursive: true });
   if (fs.existsSync(fileFor(id))) {
-    fs.renameSync(fileFor(id), fileFor(id, true));
+    renameRetry(fileFor(id), fileFor(id, true));
     const now = new Date();
     fs.utimesSync(fileFor(id, true), now, now); // the 7 days count from the delete
   }

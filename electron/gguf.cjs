@@ -5,6 +5,11 @@ const fs = require('node:fs');
 const T = { U8: 0, I8: 1, U16: 2, I16: 3, U32: 4, I32: 5, F32: 6, BOOL: 7, STR: 8, ARR: 9, U64: 10, I64: 11, F64: 12 };
 const SIZE = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
 
+const MAX_STR = 1 << 20;     // one text value: 1 MB (real ones are far shorter)
+const MAX_LIST = 20000000;   // a list's items (vocabularies have up to a few hundred thousand)
+const MAX_NESTED = 100000;   // lists of lists, read item by item
+const MAX_KEYS = 100000;     // values in the header
+
 class Reader {
   constructor(fd) { this.fd = fd; this.pos = 0; this.buf = Buffer.alloc(0); this.bufStart = 0; }
   ensure(n) {
@@ -20,7 +25,8 @@ class Reader {
   take(n) { const o = this.ensure(n); this.pos += n; return o; }
   u32() { const o = this.take(4); return this.buf.readUInt32LE(o); }
   u64() { const o = this.take(8); return Number(this.buf.readBigUInt64LE(o)); }
-  str() { const n = this.u64(); const o = this.take(n); return this.buf.toString('utf8', o, o + n); }
+  // Limits keep a damaged or hostile file from freezing LMZH or filling its memory.
+  str() { const n = this.u64(); if (n > MAX_STR) throw new Error('GGUF text too long'); const o = this.take(n); return this.buf.toString('utf8', o, o + n); }
   skip(n) { this.pos += n; }
   value(type) {
     switch (type) {
@@ -39,8 +45,10 @@ class Reader {
       case T.ARR: {
         const itemType = this.u32();
         const count = this.u64();
+        if (count > MAX_LIST) throw new Error('GGUF list too long');
         if (itemType === T.STR) { for (let i = 0; i < count; i++) this.skip(this.u64()); }
         else if (SIZE[itemType]) this.skip(SIZE[itemType] * count);
+        else if (count > MAX_NESTED) throw new Error('GGUF list too deep');
         else for (let i = 0; i < count; i++) this.value(itemType);
         return { array: count };
       }
@@ -59,6 +67,7 @@ function readGguf(file) {
     const version = r.u32();
     r.u64(); // tensor count
     const kvCount = r.u64();
+    if (kvCount > MAX_KEYS) throw new Error('Too many GGUF values');
     const values = {};
     for (let i = 0; i < kvCount; i++) {
       const key = r.str();

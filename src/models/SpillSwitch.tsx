@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
 const listeners = new Set<(on: boolean) => void>();
+/** Calls `fn` whenever the setting changes anywhere (the model list then checks "Will it fit?" again). */
+export function onSpillChanged(fn: (on: boolean) => void) { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
 export function useSpill() {
   const [on, setOn] = useState(false);
@@ -22,7 +24,8 @@ export function useSpill() {
 }
 
 export const SPILL_NOTE = 'Off: models stay in graphics memory only, so they run at full speed; a model that is too big gets a shorter context or is not loaded. '
-  + 'On: models too big for graphics memory run partly from system memory, which is much slower (often 3 to 10 times).';
+  + 'On: models too big for graphics memory run partly from system memory, which is much slower (often 3 to 10 times). '
+  + 'Applies the next time a model loads.';
 
 /** The switch with its note, for the Models page and Settings. `onChanged` refreshes fit verdicts. */
 export function SpillRow({ onChanged }: { onChanged?: () => void }) {

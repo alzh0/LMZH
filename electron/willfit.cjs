@@ -96,6 +96,7 @@ function estimate(size, info, load, hw, freeRamMB, measuredTps = 0, calibration 
   const cardMB = hw?.gpu?.totalMB || 0;
   const kv = kvBytes(info, load || { context: 4096, kvCache: 'f16' });
   const need = size + kv + 0.6 * GIB;
+  if (!(size > 0) || !Number.isFinite(need)) return { level: 'no', needBytes: 0, cardBytes: 0, systemBytes: 0, tokensPerSec: 0, measured: false, needsSpill: false, maxContext: 0 };
   const room = Math.max(0, (cardMB - CARD_KEEP_MB) * 1048576);
   const card = Math.min(need, room);
   const system = Math.max(0, need - card);
@@ -111,7 +112,7 @@ function estimate(size, info, load, hw, freeRamMB, measuredTps = 0, calibration 
   const ramFree = Math.max(0, (freeRamMB - RAM_KEEP_MB) * 1048576);
   let level = 'fits';
   const needsSpill = !spill && cardMB > 0 && system > 0.25 * GIB;
-  if (system > ramFree && freeRamMB > 0) level = 'no';
+  if (system > ramFree && Number.isFinite(freeRamMB)) level = 'no';
   else if (needsSpill) level = 'no';
   else if (system > 0.5 * GIB) level = tokensPerSec < 8 ? 'slow' : 'partly';
   return { level, needBytes: need, cardBytes: card, systemBytes: system, tokensPerSec, measured: measuredTps > 0,

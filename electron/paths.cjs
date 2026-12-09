@@ -35,7 +35,7 @@ function logsDir() { return packaged() ? path.join(dataDir(), 'logs') : path.joi
 function projectModels() { const p = projectFolder(); return p ? path.join(p, 'models') : ''; }
 
 // What the first start of the installed app copies over from the project's data folder.
-const IMPORT = ['settings.json', 'chats', 'projects', 'colibri', 'Local Storage'];
+const IMPORT = ['chats', 'projects', 'colibri', 'Local Storage', 'settings.json']; // settings last: their copy marks the import done
 
 /**
  * First start of the installed app: if its data folder has no settings yet, COPY (never move)
@@ -53,7 +53,20 @@ function importProjectData() {
     const src = path.join(from, name);
     if (!fs.existsSync(src)) continue;
     try {
+      if (name === 'chats' || name === 'projects') {
+        // One file at a time: a file in use is skipped, the others still come over.
+        fs.mkdirSync(path.join(to, name), { recursive: true });
+        for (const f of fs.readdirSync(src)) {
+          try { fs.cpSync(path.join(src, f), path.join(to, name, f), { recursive: true, force: false, errorOnExist: false }); } catch { /* in use: skipped */ }
+        }
+        copied.push(name);
+        continue;
+      }
       fs.cpSync(src, path.join(to, name), { recursive: true, force: false, errorOnExist: false });
+      if (name === 'settings.json') { // Internet access starts off in the new copy, whatever the project had
+        const f = path.join(to, name);
+        try { const s = JSON.parse(fs.readFileSync(f, 'utf8')); delete s.internetAccess; fs.writeFileSync(f, JSON.stringify(s, null, 2)); } catch { /* left as copied */ }
+      }
       copied.push(name);
     } catch { /* a file in use (the project's copy of LMZH is open): skip it, keep the rest */ }
   }

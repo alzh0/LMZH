@@ -16,8 +16,12 @@ export function useChatList() {
 
   useEffect(() => {
     if (!query.trim()) { setMatches(null); return; }
-    const t = setTimeout(async () => setMatches(new Set(await window.lmzh.chats.search(query))), 150);
-    return () => clearTimeout(t);
+    let live = true;
+    const t = setTimeout(async () => {
+      const found = await window.lmzh.chats.search(query).catch(() => []);
+      if (live) setMatches(new Set(found));
+    }, 150);
+    return () => { live = false; clearTimeout(t); };
   }, [query, all]);
 
   const shown = matches ? all.filter((c) => matches.has(c.id)) : all;

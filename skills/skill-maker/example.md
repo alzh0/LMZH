@@ -72,6 +72,15 @@ Output:
 - Does it happen with other export formats?
 ```
 
+Trigger check (step 3):
+- Should pick it: "can you turn these notes into a bug report", "write up this crash for the dev team: ...",
+  "file an issue for this error: TypeError ...".
+- Should not pick it: "explain what a TypeError is" (a question about errors, not a report to write).
+
+Test (step 5): the draft was run on the example input. The first output guessed "Windows 11, latest
+version", so a rule was added: never invent versions, put them under Open questions. The second
+test followed every rule, so the skill was shown to the user.
+
 Why it works: the description holds the words people type ("bug report", "issue", "error message",
 "chat log"); each step is one action; the output format is exact; the rules cover the two common
 problems (missing details, two bugs in one note); and the example shows the full answer.

@@ -49,6 +49,7 @@ function createEngine(logName = 'engine.log') {
   let child = null;
   let logFile = '';
   let loadToken = 0;
+  let startError = ''; // why the last engine program could not start (shown instead of a general message)
   const IDLE = { status: 'idle', phase: '', model: '', file: '', gpuLayers: 0, context: 0, port: 0, key: '', error: '', plan: null, risk: null, load: null, needsSpill: false, contextLowered: 0, idleUnloaded: null, vision: false };
   let state = { ...IDLE };
   const listeners = new Set();
@@ -75,9 +76,9 @@ function createEngine(logName = 'engine.log') {
   async function waitHealthy(port, key, token, deadline) {
     while (Date.now() < deadline) {
       if (token !== loadToken) throw new Error('cancelled');
-      if (!child) throw new Error(reasonFromLog() || 'The engine stopped while loading. See logs/engine.log.');
+      if (!child) throw new Error(startError || reasonFromLog() || 'The engine stopped while loading. See logs/engine.log.');
       try {
-        const r = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${key}` } });
+        const r = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(3000) });
         if (r.ok) return;
       } catch { /* not listening yet */ }
       await new Promise((r) => setTimeout(r, 400));
@@ -93,7 +94,12 @@ function createEngine(logName = 'engine.log') {
     set({ ...IDLE });
     if (!c) return Promise.resolve();
     return new Promise((resolve) => {
-      const t = setTimeout(resolve, STOP_LIMIT_MS);
+      let t = setTimeout(() => {
+        // Still running: ended by force (with what it started), then a short wait for it to go.
+        if (process.platform === 'win32' && c.pid) require('node:child_process').execFile(require('./sysprog.cjs').sysProgram('taskkill'), ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true }, () => {});
+        else { try { c.kill('SIGKILL'); } catch { /* gone */ } }
+        t = setTimeout(resolve, 4000);
+      }, STOP_LIMIT_MS);
       c.once('exit', () => { clearTimeout(t); resolve(); });
       c.kill();
     });
@@ -120,7 +126,9 @@ function createEngine(logName = 'engine.log') {
   async function load(logDir, model, force = false) {
     await unload();
     const token = ++loadToken;
+    startError = '';
     await engines.refresh();
+    if (token !== loadToken) return state; // another load or an unload took over
     const SERVER = engines.server();
     if (!fs.existsSync(SERVER)) { set({ status: 'error', error: 'The llama.cpp engine is missing.' }); return state; }
     if (!fs.existsSync(model.file)) { set({ status: 'error', model: model.name, error: `Model file not found: ${model.file}` }); return state; }
@@ -162,16 +170,29 @@ function createEngine(logName = 'engine.log') {
     const risk = ramRisk(hostMB);
     if (risk && !force) { set({ status: 'risky', phase: '', plan, risk }); return state; }
 
-    const port = await freePort();
+    let port;
+    try { port = await freePort(); } catch (e) {
+      if (token === loadToken) set({ status: 'error', phase: '', error: `No free port on this PC for the engine: ${e.message}` });
+      return state;
+    }
+    if (token !== loadToken) return state;
     const key = crypto.randomBytes(24).toString('hex');
     set({ phase: 'loading', port, key, plan, risk,
       gpuLayers: plan ? plan.gpuLayers : model.gpuLayers });
-    fs.mkdirSync(logDir, { recursive: true });
-    logFile = path.join(logDir, logName);
-    const log = fs.openSync(logFile, 'w');
+    let log;
+    try {
+      fs.mkdirSync(logDir, { recursive: true });
+      logFile = path.join(logDir, logName);
+      log = fs.openSync(logFile, 'w');
+    } catch (e) {
+      set({ status: 'error', phase: '', error: `LMZH could not write its log file: ${e.message}` });
+      return state;
+    }
 
-    const c = spawn(SERVER, [
-      '-m', model.file, '--host', '127.0.0.1', '--port', String(port), '--api-key', key,
+    let c;
+    try { c = spawn(SERVER, [
+      // The key goes in the environment (not the command line, which other programs can read).
+      '-m', model.file, '--host', '127.0.0.1', '--port', String(port), '--offline',
       ...memoryArgs(model, plan), '--parallel', '1',
       '--no-ui', '--no-ui-mcp-proxy',
       '--alias', model.name || path.basename(model.file), // its name in answers (never the file's path)
@@ -181,10 +202,27 @@ function createEngine(logName = 'engine.log') {
       ...(model.draft && fs.existsSync(model.draft) ? ['--spec-type', 'draft-simple', '--spec-draft-model', model.draft, '--spec-draft-ngl', '999',
         // Up to 16 guesses at a time, each only while the draft is fairly sure (measured: 27B 55 -> 97 tokens/s).
         '--spec-draft-n-max', '16', '--spec-draft-p-min', '0.6'] : []),
-    ], { windowsHide: true, stdio: ['ignore', log, log] });
+    ], { windowsHide: true, stdio: ['ignore', log, log], env: engines.childEnv({ LLAMA_API_KEY: key }) }); } catch (e) {
+      try { fs.closeSync(log); } catch { /* already closed */ }
+      set({ status: 'error', phase: '', error: `The engine could not start: ${e.message}` });
+      return state;
+    }
     child = c;
+    const orphans = require('./orphans.cjs');
+    orphans.record(c.pid); // ended at the next start if LMZH itself ends without closing it
+    let logClosed = false;
+    const closeLog = () => { if (!logClosed) { logClosed = true; try { fs.closeSync(log); } catch { /* already closed */ } } };
+    // A blocked or missing program (antivirus, permissions) reports here instead of crashing LMZH.
+    c.on('error', (e) => {
+      closeLog();
+      if (child !== c) return;
+      child = null;
+      startError = `The engine could not start: ${e.message}`;
+      if (token === loadToken) set({ status: 'error', phase: '', error: startError });
+    });
     c.on('exit', (code) => {
-      fs.closeSync(log);
+      orphans.forget(c.pid);
+      closeLog();
       if (child !== c) return; // unloaded on purpose
       child = null;
       if (state.status === 'ready') set({ status: 'error', error: reasonFromLog() || `The engine stopped (code ${code}).` });
@@ -194,7 +232,10 @@ function createEngine(logName = 'engine.log') {
       await waitHealthy(port, key, token, Date.now() + LOAD_LIMIT_MS);
       if (token === loadToken) set({ status: 'ready', phase: '' });
     } catch (e) {
-      if (token !== loadToken) return state; // another load or an unload took over
+      if (token !== loadToken) { // another load or an unload took over: never leave this one running
+        if (child !== c) c.kill();
+        return state;
+      }
       const msg = e.message;
       await unload();
       set({ status: 'error', model: model.name, file: model.file, error: msg });
@@ -213,7 +254,7 @@ function createEngine(logName = 'engine.log') {
     let first = null; // the task ids busy at the first look: the stopped reply is one of them
     while (Date.now() < end) {
       try {
-        const r = await fetch(`http://127.0.0.1:${state.port}/slots`, { headers: { Authorization: `Bearer ${state.key}` } });
+        const r = await fetch(`http://127.0.0.1:${state.port}/slots`, { headers: { Authorization: `Bearer ${state.key}` }, signal: AbortSignal.timeout(1500) });
         if (!r.ok) return { stopped: true, checked: false };
         const busy = (await r.json()).filter((s) => s.is_processing).map((s) => s.id_task);
         if (first === null) first = busy;
@@ -236,7 +277,7 @@ function createEngine(logName = 'engine.log') {
     load, unload, ensureStopped, freeForModelsMB,
     /** Self-test only: shows the freeze warning for `model` without loading anything. */
     testRisk: (model, risk) => set({ ...IDLE, status: 'risky', model: model.name, file: model.file, risk }),
-    stop: () => { if (child) { loadToken++; child.kill(); child = null; } },
+    stop: () => { loadToken++; if (child) { child.kill(); child = null; } set({ ...IDLE }); },
     status: () => state,
     /** After an auto-unload: which model it was, so the next message loads it again. */
     markIdleUnloaded: (was) => { if (state.status === 'idle') set({ idleUnloaded: was }); },

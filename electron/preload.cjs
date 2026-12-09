@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   skills: {
     status: ask('skills:status'), set: ask('skills:set'), add: ask('skills:add'), remove: ask('skills:remove'),
     load: ask('skills:load'), readFile: ask('skills:readFile'), system: ask('skills:system'), saveNew: ask('skills:saveNew'),
+    files: ask('skills:files'), fileText: ask('skills:fileText'), reveal: ask('skills:reveal'), duplicate: ask('skills:duplicate'),
   },
   scanner: { status: ask('scanner:status'), set: ask('scanner:set') },
   spill: { get: ask('spill:get'), set: ask('spill:set') },
@@ -56,7 +57,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   },
   mcp: {
     status: ask('mcp:status'), add: ask('mcp:add'), remove: ask('mcp:remove'), set: ask('mcp:set'),
-    tools: ask('mcp:tools'), allowed: ask('mcp:allowed'), call: ask('mcp:call'),
+    tools: ask('mcp:tools'), allowed: ask('mcp:allowed'), call: ask('mcp:call'), cancel: ask('mcp:cancel'),
     onChange: (fn) => {
       const h = (_e, st) => fn(st);
       ipcRenderer.on('mcp:update', h);
@@ -95,6 +96,7 @@ contextBridge.exposeInMainWorld('lmzh', {
     ipcRenderer.on('app:quick-entry', h);
     return () => ipcRenderer.removeListener('app:quick-entry', h);
   },
+  firewall: { status: ask('firewall:status'), enforce: ask('firewall:enforce') },
   internet: {
     status: ask('internet:status'),
     set: ask('internet:set'),

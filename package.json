@@ -1,7 +1,8 @@
 {
   "name": "lmzh",
   "productName": "LM Manager LMZH",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "author": "alzh0",
   "private": true,
   "description": "LMZH: a local, offline LLM runner on llama.cpp",
   "main": "electron/main.cjs",
@@ -9,7 +10,7 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "typecheck": "tsc --noEmit",
-    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs scripts/skills.test.cjs scripts/idle.test.cjs",
+    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs scripts/skills.test.cjs scripts/idle.test.cjs scripts/firewall.test.cjs scripts/runtimes.test.cjs",
     "installer": "node scripts/installer.cjs",
     "installer:public": "node scripts/installer.cjs --public",
     "check": "npm run typecheck && npm run test:guard && npm run build"
@@ -24,9 +25,14 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
-    "electron": "45.6.1",
+    "electron": "45.7.0",
     "electron-builder": "26.18.0",
     "typescript": "7.0.2",
     "vite": "8.4.2"
+  },
+  "overrides": {
+    "tar": "8.1.6",
+    "minimatch@^9.0.0": "11.0.12",
+    "minimatch@^10.0.0": "11.0.12"
   }
 }

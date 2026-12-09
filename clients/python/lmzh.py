@@ -27,6 +27,10 @@ import sys
 import urllib.error
 import urllib.request
 
+# Talks to this PC only: proxy settings (HTTP_PROXY, the Windows proxy) are never used, so the
+# key and the chat text never pass through another server.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 DEFAULT_PORT = 7020
 
 
@@ -48,7 +52,7 @@ class Client:
         data = json.dumps(body).encode("utf-8") if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method="POST" if data else "GET")
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout)
+            return _OPENER.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as e:
             try:
                 message = json.loads(e.read().decode("utf-8"))["error"]["message"]
@@ -84,7 +88,7 @@ class Client:
         if stream:
             return self._stream(body)
         with self._request("/chat/completions", body) as r:
-            return json.loads(r.read().decode("utf-8"))["choices"][0]["message"].get("content", "")
+            return json.loads(r.read().decode("utf-8"))["choices"][0]["message"].get("content") or ""
 
     def _stream(self, body):
         with self._request("/chat/completions", body) as r:
@@ -126,8 +130,8 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    client = Client(key=getattr(a, "key", None), port=getattr(a, "port", None), host=getattr(a, "host", "127.0.0.1"))
     try:
+        client = Client(key=getattr(a, "key", None), port=getattr(a, "port", None), host=getattr(a, "host", "127.0.0.1"))
         if a.command == "models":
             for name in client.models():
                 print(name)
@@ -143,7 +147,7 @@ def main(argv=None):
             sys.stdout.flush()
         sys.stdout.write("\n")
         return 0
-    except LmzhError as e:
+    except (LmzhError, OSError, ValueError) as e:
         print(f"lmzh: {e}", file=sys.stderr)
         return 1
 

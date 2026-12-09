@@ -36,21 +36,38 @@ function splitArgs(line) {
   return out;
 }
 
-/** Reads the plan's numbers from the planner's log: the last trial that fitted. */
-function parseLog(text) {
+/**
+ * Reads the plan's numbers from the planner's log: the last trial that fitted. A trial lists one line
+ * per graphics card (CUDA0, CUDA1...) and then a Host line; with several cards their numbers add up.
+ */
+function parseLog(text, targetMB = TARGET_MB) {
   const lines = text.split(/\r?\n/);
+  const DEV = /- (?:CUDA|Vulkan|ROCm|SYCL)\d+ .*\|\s*(\d+) = +(-?\d+) \+ \( *(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)\)/;
+  const HOST = /- Host\s*\|\s*(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)/;
   let pick = null;
-  for (let i = 0; i < lines.length; i++) {
-    const d = lines[i].match(/- (?:CUDA|Vulkan|ROCm|SYCL)0 .*\|\s*(\d+) = +(-?\d+) \+ \( *(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)\)/);
-    if (!d) continue;
-    const [free, self] = [Number(d[2]), Number(d[3])];
-    const h = (lines[i + 1] || '').match(/- Host\s*\|\s*(\d+) = +(\d+) \+ +(\d+) \+ +(\d+)/);
-    if (self <= free - TARGET_MB || !pick) {
-      pick = { freeMB: free, gpuMB: self, gpuContextMB: Number(d[5]), hostMB: h ? Number(h[1]) : 0 };
-    }
+  let devs = [];
+  for (const line of lines) {
+    const d = line.match(DEV);
+    if (d) { devs.push({ free: Number(d[2]), self: Number(d[3]), ctx: Number(d[5]) }); continue; }
+    const h = line.match(HOST);
+    if (!h || !devs.length) continue;
+    const sum = (k) => devs.reduce((a, x) => a + x[k], 0);
+    const fits = devs.every((x) => x.self <= x.free - targetMB);
+    if (fits || !pick) pick = { freeMB: sum('free'), gpuMB: sum('self'), gpuContextMB: sum('ctx'), hostMB: Number(h[1]) };
+    devs = [];
   }
-  const layers = [...text.matchAll(/(\d+) layers \(\s*(\d+) overflowing\)/g)].pop();
-  if (pick && layers) { pick.gpuLayers = Number(layers[1]); pick.splitLayers = Number(layers[2]); }
+  // Layers per card ("CUDA0 (name): 31 layers ( 8 overflowing)"): the last line of each card, added up.
+  const perCard = new Map();
+  for (const m of text.matchAll(/- (?:CUDA|Vulkan|ROCm|SYCL)(\d+) \([^)]*\): +(\d+) layers \(\s*(\d+) overflowing\)/g)) {
+    perCard.set(m[1], [Number(m[2]), Number(m[3])]);
+  }
+  if (pick && perCard.size) {
+    pick.gpuLayers = [...perCard.values()].reduce((a, x) => a + x[0], 0);
+    pick.splitLayers = [...perCard.values()].reduce((a, x) => a + x[1], 0);
+  } else {
+    const layers = [...text.matchAll(/(\d+) layers \(\s*(\d+) overflowing\)/g)].pop();
+    if (pick && layers) { pick.gpuLayers = Number(layers[1]); pick.splitLayers = Number(layers[2]); }
+  }
   return pick;
 }
 
@@ -58,6 +75,8 @@ function parseLog(text) {
  * Plans `model` = { file, context, kvCache, flashAttn }. Resolves to
  * { args, gpuLayers, splitLayers, gpuMB, hostMB, freeMB } or throws with a plain reason.
  */
+const busyLogs = new Set(); // the plan logs being written right now
+
 function plan(logDir, model) {
   return new Promise((resolve, reject) => {
     // The processor-only engine has nothing to split: the whole model sits in system memory.
@@ -69,25 +88,35 @@ function plan(logDir, model) {
     const FIT = engines.fitTool();
     if (!fs.existsSync(FIT)) return reject(new Error('The planner is missing (llama-fit-params).'));
     fs.mkdirSync(logDir, { recursive: true });
-    const logFile = path.join(logDir, 'plan.log');
-    const log = fs.openSync(logFile, 'w');
+    let slot = 1;
+    while (busyLogs.has(slot)) slot++;
+    const logFile = path.join(logDir, slot === 1 ? 'plan.log' : `plan-${slot}.log`);
+    let log;
+    try { log = fs.openSync(logFile, 'w'); } catch (e) { reject(new Error(`LMZH could not write the plan log: ${e.message}`)); return; }
+    busyLogs.add(slot);
     let stdout = '';
     const c = spawn(FIT, [
       '-v', '-m', model.file, '-c', String(model.context), '--parallel', '1',
       // The planner does not know the picture add-on: room for it (and its work) is kept free.
       '--fit-target', String(TARGET_MB + mmprojMB(model)), ...memoryFlags(model),
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', log] });
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', log], env: engines.childEnv() });
     const timer = setTimeout(() => c.kill(), FIT_LIMIT_MS);
+    try { require('./orphans.cjs').record(c.pid); } catch { /* best effort */ }
+    c.once('exit', () => { try { require('./orphans.cjs').forget(c.pid); } catch { /* best effort */ } });
     c.stdout.on('data', (b) => { stdout += b; });
-    c.on('error', (e) => { clearTimeout(timer); fs.closeSync(log); reject(e); });
+    c.on('error', (e) => { clearTimeout(timer); fs.closeSync(log); busyLogs.delete(slot); reject(e); });
     c.on('exit', (code) => {
       clearTimeout(timer);
       fs.closeSync(log);
+      busyLogs.delete(slot);
       const line = stdout.split(/\r?\n/).find((l) => l.startsWith('-c ')) || '';
       if (code !== 0 || !line) return reject(new Error(`The planner could not plan this model (code ${code}). See logs/plan.log.`));
-      const numbers = parseLog(fs.readFileSync(logFile, 'utf8')) || {};
+      let numbers = {};
+      try { numbers = parseLog(fs.readFileSync(logFile, 'utf8'), TARGET_MB + mmprojMB(model)) || {}; } catch { /* the plan line alone is enough */ }
       const args = splitArgs(line);
-      const ngl = Number(args[args.indexOf('-ngl') + 1]);
+      const at = args.indexOf('-ngl');
+      const ngl = at >= 0 ? Number(args[at + 1]) : NaN;
+      if (numbers.gpuLayers === undefined && !Number.isFinite(ngl)) return reject(new Error('The planner gave no graphics-card layers. See logs/plan.log.'));
       resolve({ args, gpuLayers: numbers.gpuLayers ?? ngl, splitLayers: numbers.splitLayers ?? 0,
         gpuMB: numbers.gpuMB ?? 0, hostMB: numbers.hostMB ?? 0, freeMB: numbers.freeMB ?? 0 });
     });

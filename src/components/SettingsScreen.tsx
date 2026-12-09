@@ -1,5 +1,7 @@
 import { SpillRow } from '../models/SpillSwitch';
+import { ConfirmButton } from './ConfirmButton';
 import { IdleRow } from '../models/IdleRow';
+import { Select } from './Select';
 import { version } from '../../package.json';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { applyTheme, savedTheme, type ThemeChoice } from '../theme';
@@ -24,6 +26,10 @@ function SavedField({ value, onSave, multiline, placeholder, label }: {
   const [v, setV] = useState(value);
   useEffect(() => setV(value), [value]);
   const save = () => { if (v !== value) onSave(v); };
+  // Closing Settings (Escape, a click outside) removes the field without a blur: save what was typed then too.
+  const latest = useRef({ v, value, onSave });
+  latest.current = { v, value, onSave };
+  useEffect(() => () => { const l = latest.current; if (l.v !== l.value) l.onSave(l.v); }, []);
   return multiline
     ? <textarea className="prompt-box" rows={4} aria-label={label} value={v} placeholder={placeholder} onChange={(e) => setV(e.target.value)} onBlur={save} />
     : <input className="text-input" aria-label={label} value={v} placeholder={placeholder} onChange={(e) => setV(e.target.value)} onBlur={save} />;
@@ -50,8 +56,8 @@ const CHOICES: { id: ThemeChoice; label: string }[] = [
   { id: 'light', label: 'Light' }, { id: 'dark', label: 'Dark' }, { id: 'system', label: 'Match Windows' },
 ];
 
-export function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (v: boolean) => void }) {
-  return <button className={`toggle ${on ? 'on' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}><span /></button>;
+export function Switch({ on, label, onChange, disabled }: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return <button className={`toggle ${on ? 'on' : ''}`} role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}><span /></button>;
 }
 
 /** One line: a title and a grey description on the left, the control on the right. */
@@ -91,7 +97,7 @@ function DesktopCard({ onShortcuts }: { onShortcuts: () => void }) {
       <Row title="Open at login" sub="Start LMZH when you sign in to Windows.">
         <Switch on={d.startAtLogin} label="Open at login" onChange={(v) => set({ startAtLogin: v })} />
       </Row>
-      <Row title="Quick entry" sub={`Press ${d.quickKey} anywhere in Windows to open a new chat.`}>
+      <Row title="Quick entry" sub={d.quickFailed ? `${d.quickKey} is already used by another program, so quick entry is off. Close that program or change its key, then turn this on again.` : `Press ${d.quickKey} anywhere in Windows to open a new chat.`}>
         <Switch on={d.quickEntry} label="Quick entry" onChange={(v) => set({ quickEntry: v })} />
       </Row>
       <Row title="System tray" sub="Keep LMZH running next to the clock when you close the window. Quit from the tray icon.">
@@ -100,8 +106,12 @@ function DesktopCard({ onShortcuts }: { onShortcuts: () => void }) {
       <Row title="Keyboard shortcuts" sub="See every shortcut. Ctrl+/ shows them anywhere.">
         <button className="btn" onClick={onShortcuts}>Show</button>
       </Row>
-      <Row title="Zoom" sub="Ctrl+= bigger, Ctrl+- smaller, Ctrl+0 back to 100%.">
-        <span className="pill">{zoom}%</span>
+      <Row title="Zoom" sub="How big LMZH looks. Ctrl+= bigger, Ctrl+- smaller, Ctrl+0 back to 100%.">
+        {(() => {
+          const opts = [80, 90, 100, 110, 125, 150, 175].map((p) => ({ value: Math.log(p / 100) / Math.log(1.2), label: `${p}%` }));
+          const near = opts.reduce((a, b) => (Math.abs(b.value - d.zoom) < Math.abs(a.value - d.zoom) ? b : a)).value;
+          return <Select label="Zoom" value={near} onChange={(z) => set({ zoom: z })} display={`${zoom}%`} options={opts} />;
+        })()}
       </Row>
     </section>
   );
@@ -121,16 +131,17 @@ type SectionId = typeof SECTIONS[number]['id'];
 /** Settings, a window over the app: a menu on the left (with search), the rows on the right. */
 export type SettingsSection = typeof SECTIONS[number]['id'];
 
-export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }: { prefs: PrefsApi; onShortcuts: () => void; onClose: () => void; start?: SettingsSection; onReport?: () => void }) {
+export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, focus }: { prefs: PrefsApi; onShortcuts: () => void; onClose: () => void; start?: SettingsSection; onReport?: () => void; focus?: { sel: string; n: number } | null }) {
   const [theme, setTheme] = useState<ThemeChoice>(savedTheme());
   const [query, setQuery] = useState('');
-  const [current, setCurrent] = useState<SectionId>('general');
+  const [current, setCurrent] = useState<SectionId>(start ?? 'general');
   const [exported, setExported] = useState('');
   const net = useInternet();
   const p = prefs.prefs;
   const [editing, setEditing] = useState<ChatStyle | 'new' | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const saveStyle = (st: ChatStyle) => {
+    if (!st.id && p.styles.length >= 30) return; // the Create button is off at 30
     const styles = st.id ? p.styles.map((x) => (x.id === st.id ? st : x)) : [...p.styles, st];
     prefs.set({ styles });
     setEditing(null);
@@ -138,18 +149,33 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }:
   const removeStyle = (id: string) => prefs.set({ styles: p.styles.filter((x) => x.id !== id), ...(p.style === id ? { style: 'normal' } : {}) });
 
   useEffect(() => { applyTheme(theme); }, [theme]);
-  // Opened at one section (from the model menu): jump there once the page is drawn.
+  // Opened at one section (a "here" link, the model menu): that tab is the one shown.
+  useEffect(() => { if (start) go(start); }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A link that points at one setting: it comes into view and is lit for a moment, in the same soft
+  // colour as the sidebar's chosen item, then fades.
   useEffect(() => {
-    if (!start) return;
-    // Again a moment later: cards above it (Desktop app, Models) fill in after their data arrives.
-    requestAnimationFrame(() => go(start));
-    const t = setTimeout(() => go(start), 350);
-    return () => clearTimeout(t);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!focus) return;
+    let off = 0;
+    const t = setTimeout(() => {
+      const el = content.current?.querySelector(focus.sel);
+      const row = (el?.closest('.row, .setting') ?? el) as HTMLElement | null;
+      if (!row) return;
+      row.scrollIntoView({ block: 'center' });
+      row.classList.remove('setting-flash');
+      void row.offsetWidth; // the same link again starts it over
+      row.classList.add('setting-flash');
+      off = window.setTimeout(() => row.classList.remove('setting-flash'), 2600);
+    }, 140);
+    return () => { clearTimeout(t); clearTimeout(off); };
+  }, [focus]);
   // Escape closes Settings, unless the shortcut list is open on top of it.
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || document.querySelector('.dialog.shortcuts')) return;
+      // An open menu, or a search with text, uses Escape itself (closes the menu, clears the search).
+      if (document.querySelector('.settings-modal .select-menu, .settings-modal .menu')) return;
+      const t = e.target;
+      if (t instanceof HTMLInputElement && t.closest('.settings-search') && t.value) return;
       e.stopPropagation(); onClose();
     };
     window.addEventListener('keydown', esc, true);
@@ -157,34 +183,25 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }:
   }, [onClose]);
 
   const q = query.trim().toLowerCase();
-  const shown = (id: SectionId) => {
-    if (!q) return true;
+  // Real tabs: only the chosen section shows. While searching, every section that matches shows.
+  const matches = (id: SectionId) => {
     const s = SECTIONS.find((x) => x.id === id)!;
     return `${s.label} ${s.words}`.toLowerCase().includes(q);
   };
-  const jumped = useRef(0); // when a menu item moved the page, the menu keeps that item lit
+  const shown = (id: SectionId) => (q ? matches(id) : id === current);
   const go = (id: SectionId) => {
+    setQuery('');
     setCurrent(id);
-    jumped.current = Date.now();
-    const el = content.current?.querySelector(`#settings-${id}`) as HTMLElement | null;
-    if (el && content.current) content.current.scrollTo({ top: el.offsetTop - 8 });
+    content.current?.scrollTo({ top: 0 });
   };
-  // The menu follows the section you scrolled to.
-  const onScroll = () => {
-    const box = content.current;
-    if (!box || Date.now() - jumped.current < 700) return;
-    const top = box.scrollTop + 40;
-    let at: SectionId = 'general';
-    for (const s of SECTIONS) {
-      const el = box.querySelector(`#settings-${s.id}`) as HTMLElement | null;
-      if (el && el.offsetTop <= top) at = s.id;
-    }
-    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 4) at = [...SECTIONS].reverse().find((s) => shown(s.id))?.id ?? at;
-    setCurrent(at);
-  };
+  const [exporting, setExporting] = useState(false);
   const doExport = async () => {
-    const r = await window.lmzh.exportData();
-    setExported(r.saved ? `Saved ${r.chats} chats and ${r.projects} projects to ${r.file}` : '');
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const r = await window.lmzh.exportData();
+      setExported(r.saved ? `Saved ${r.chats} chats and ${r.projects} projects to ${r.file}` : '');
+    } catch (e) { setExported(`Not saved: ${String((e as Error).message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`); } finally { setExporting(false); }
   };
   const none = SECTIONS.every((s) => !shown(s.id));
 
@@ -202,15 +219,18 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }:
               <input placeholder="Search" aria-label="Search settings" value={query} onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }} />
             </label>
-            {SECTIONS.filter((s) => shown(s.id)).map((s, i) => (
-              <div key={s.id}>
-                {s.id === 'desktop' && i > 0 && <div className="settings-nav-sep" />}
-                <button className={`side-item ${current === s.id ? 'active' : ''}`} onClick={() => go(s.id)}>{s.icon}<span>{s.label}</span></button>
-              </div>
-            ))}
+            <div role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+              {SECTIONS.filter((s) => !q || matches(s.id)).map((s, i) => (
+                <div key={s.id}>
+                  {s.id === 'desktop' && i > 0 && <div className="settings-nav-sep" />}
+                  <button role="tab" aria-selected={!q && current === s.id} aria-controls={`settings-${s.id}`}
+                    className={`side-item ${!q && current === s.id ? 'active' : ''}`} onClick={() => go(s.id)}>{s.icon}<span>{s.label}</span></button>
+                </div>
+              ))}
+            </div>
           </nav>
 
-          <div className="settings-content" ref={content} onScroll={onScroll}>
+          <div className="settings-content" ref={content} role="tabpanel">
             {none && <div className="settings-empty">No settings match “{query}”.</div>}
 
             {shown('general') && (
@@ -270,14 +290,14 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }:
                         <div className="row-actions">
                           {p.style === st.id ? <span className="pill">In use</span> : <button className="btn" onClick={() => prefs.set({ style: st.id })}>Use</button>}
                           <button className="btn" onClick={() => setEditing(st)}>Edit</button>
-                          <button className="btn" onClick={() => removeStyle(st.id)}>Delete</button>
+                          <ConfirmButton label="Delete" ask="Delete it?" onConfirm={() => removeStyle(st.id)} />
                         </div>
                       </Row>
                     ))}
                   {editing === 'new'
                     ? <StyleEditor start={null} onSave={saveStyle} onCancel={() => setEditing(null)} />
                     : <Row title="Your own style" sub="Make one from a few lines of instructions. The style picked under the message box applies to every chat.">
-                        <button className="btn" onClick={() => setEditing('new')}>Create style</button>
+                        <button className="btn" disabled={p.styles.length >= 30} title={p.styles.length >= 30 ? 'Up to 30 styles of your own: delete one to make another' : undefined} onClick={() => setEditing('new')}>Create style</button>
                       </Row>}
                 </div>
               </section>
@@ -308,12 +328,12 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport }:
                 <div className="card">
                   <Row title="Internet access" sub={net.on
                     ? 'On. LMZH may connect to the internet. Turn it off to block every connection outside this PC again.'
-                    : 'Off. LMZH blocks every connection outside this PC. Turning it on asks you to confirm first.'}>
+                    : 'Off. LMZH blocks every connection outside this PC, and tool servers don\'t run (unless you chose "Run while offline" for one). Turning it on asks you to confirm first.'}>
                     <button className={`toggle internet-toggle ${net.on ? 'on' : ''}`} role="switch" aria-checked={net.on}
                       aria-label="Internet access" disabled={net.asking} onClick={() => net.change(!net.on)}><span /></button>
                   </Row>
                   <Row title="Export your data" sub={exported || 'All chats, projects, presets and settings in one file you keep.'}>
-                    <button className="btn" onClick={doExport}>Export</button>
+                    <button className="btn" disabled={exporting} onClick={doExport}>Export</button>
                   </Row>
                 </div>
               </section>

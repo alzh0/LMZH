@@ -35,10 +35,14 @@ export type CommandNote = { title: string; lines: string[]; actions?: { label: s
 
 export type CommandContext = {
   chat: ChatApi; engine: EngineState; models: ModelsApi;
-  onManage: () => void; onSkills: () => void; onPrivacy: () => void; onReport?: () => void;
+  onManage: () => void; onSkills: () => void; onPrivacy: () => void; onFileSetting?: () => void; onReport?: () => void;
   onListChanged: () => void;
+  /** Shows a note at once while a slow command (a model load) is still running. */
+  onProgress?: (n: CommandNote) => void;
 };
 
+const BUSY_NOTE = 'Wait for the answer to finish, or /stop it first.';
+const baseName = (file: string) => file.split(/[\\/]/).pop() ?? file;
 const ctxLabel = (n: number) => (n >= 1024 ? `${Math.round(n / 1024)}k` : String(n));
 const KV: Record<string, LoadSettings['kvCache']> = { full: 'f16', '16': 'f16', f16: 'f16', '8': 'q8_0', q8: 'q8_0', q8_0: 'q8_0', '4': 'q4_0', q4: 'q4_0', q4_0: 'q4_0' };
 const KV_WORDS: Record<LoadSettings['kvCache'], string> = { f16: 'Full (16-bit)', q8_0: 'Compact (8-bit)', q4_0: 'Smallest (4-bit)' };
@@ -61,7 +65,8 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
     case 'retry': {
       const i = chat.messages.map((m) => m.role).lastIndexOf('assistant');
       if (i < 0) return note('Nothing to retry', ['There is no answer in this chat yet.'], undefined, true);
-      if (chat.busy || engine.status !== 'ready') return note('Not now', ['Wait for the model to be ready and the answer to finish.'], undefined, true);
+      if (chat.busy) return note('Not now', [BUSY_NOTE], undefined, true);
+      if (engine.status !== 'ready' && !engine.idleUnloaded) return note('Not now', ['Load a model first (the model menu, or /model and a name).'], undefined, true);
       chat.retry(i);
       return null;
     }
@@ -76,7 +81,9 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
     }
     case 'export': {
       if (!id) return note('Not saved yet', ['Send a message first, then export the chat.'], undefined, true);
-      const format = /^txt|text$/i.test(arg.trim()) ? 'txt' : 'md';
+      const word = arg.trim().toLowerCase().replace(/^\./, '');
+      if (word && !['md', 'markdown', 'txt', 'text'].includes(word)) return note('Export', [`"${arg.trim()}" is not a format LMZH saves. Type /export md or /export txt.`], undefined, true);
+      const format = word === 'txt' || word === 'text' ? 'txt' : 'md';
       const r = await window.lmzh.exportChat(id, format);
       if (r.error) return note('Export', [r.error], undefined, true);
       return r.saved ? note('Exported', [`Saved to ${r.file}`]) : null;
@@ -84,14 +91,19 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
     case 'model': {
       const want = arg.trim().toLowerCase();
       if (!want) { c.onManage(); return null; }
-      const found = models.models.filter((m) => m.name.toLowerCase().includes(want) || m.file.toLowerCase().includes(want));
+      if (chat.busy) return note('Not now', [BUSY_NOTE], undefined, true);
+      // Matched on the model's name and its file name (never the folders, so "d" or "models" picks nothing by accident).
+      const found = models.models.filter((m) => m.name.toLowerCase().includes(want) || baseName(m.file).toLowerCase().includes(want));
       if (!found.length) return note('No such model', [`No model name contains "${arg.trim()}". /model alone opens Models.`], undefined, true);
       if (found.length > 1 && !found.some((m) => m.name.toLowerCase() === want)) {
-        return note('Which one?', found.slice(0, 6).map((m) => m.name).concat(found.length > 6 ? [`and ${found.length - 6} more`] : []), undefined, true);
+        return note('Which one?', found.slice(0, 6).map((m) => (m.quant ? `${m.name} · ${m.quant}` : m.name)).concat(found.length > 6 ? [`and ${found.length - 6} more`] : []), undefined, true);
       }
       const m = found.find((x) => x.name.toLowerCase() === want) ?? found[0];
-      window.lmzh.loadModel(m.file);
-      return note('Switching model', [`Loading ${m.name}…`]);
+      c.onProgress?.(note('Switching model', [`Loading ${m.name}…`]));
+      const st = await window.lmzh.loadModel(m.file);
+      if (st.status === 'error') return note('Could not load', [`${m.name}: ${st.error}`], undefined, true);
+      if (st.status === 'risky') return note('Needs your OK', [`${m.name} needs more system memory than is free. Load it from Models to choose.`], [{ label: 'Open Models', run: c.onManage }], true);
+      return note('Model switched', [`${m.name} is ${st.status === 'ready' ? 'ready' : 'loading'}.`]);
     }
     case 'stop':
       chat.stop();
@@ -115,9 +127,12 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
         return note('Conversation memory', [`Now: ${KV_WORDS[loaded.load.kvCache]}.`, 'Type /compress full, /compress 8 or /compress 4. Smaller memory fits more context, with a very small quality cost.']);
       }
       if (kv === loaded.load.kvCache) return note('Conversation memory', [`Already ${KV_WORDS[kv]}.`]);
+      if (chat.busy) return note('Not now', [BUSY_NOTE], undefined, true);
       await models.setLoad(loaded.file, { ...loaded.load, kvCache: kv });
-      window.lmzh.loadModel(loaded.file);
-      return note('Conversation memory', [`${KV_WORDS[kv]} for ${loaded.name}. Reloading the model to use it…`]);
+      c.onProgress?.(note('Conversation memory', [`${KV_WORDS[kv]} for ${loaded.name}. Loading the model again to use it…`]));
+      const st = await window.lmzh.loadModel(loaded.file);
+      if (st.status === 'error') return note('Conversation memory', [`Saved, but the model did not load again: ${st.error}`], undefined, true);
+      return note('Conversation memory', [`${KV_WORDS[kv]} for ${loaded.name}. The model was loaded again to use it.`]);
     }
     case 'skills': {
       const st = await window.lmzh.skills.status();
@@ -130,10 +145,13 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
       if (!want) {
         return note('Pinned skills', chat.pinned.length ? chat.pinned.map((n) => `/${n}`) : ['None. Type /pin and a skill name to keep it on for this whole chat.']);
       }
-      if (chat.pinned.includes(want)) { chat.setPin(want, false); return note('Unpinned', [`/${want} is no longer used for every message.`]); }
+      const pinned = chat.pinned.find((n) => n.toLowerCase() === want.toLowerCase());
+      if (pinned) { chat.setPin(pinned, false); return note('Unpinned', [`/${pinned} is no longer used for every message.`]); }
       const st = await window.lmzh.skills.status();
       const skill = st.skills.find((s) => s.enabled && s.name.toLowerCase() === want.toLowerCase());
       if (!st.on || !skill) return note('No such skill', [`No skill named "${want}" is turned on. /skills lists them.`], undefined, true);
+      if (!/^[\w.-]{1,64}$/.test(skill.name)) return note('Cannot pin', [`Only skills whose names use letters, digits, "-", "_" or "." can be pinned. Rename the skill's folder to pin it.`], undefined, true);
+      if (chat.pinned.length >= 10) return note('Too many pins', ['A chat keeps at most 10 pinned skills. Unpin one first (/pin and its name).'], undefined, true);
       chat.setPin(skill.name, true);
       return note('Pinned', [`/${skill.name} is now used for every message in this chat.`]);
     }
@@ -154,21 +172,25 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
     case 'internet': {
       const on = await window.lmzh.internet.status();
       return note('Internet access', [on
-        ? 'On: Discover, downloads and reports may go online. Chats never leave your PC.'
+        ? 'On: Discover, downloads and reports may go online. Your chats stay on your PC unless you send one yourself (a report) or allow a tool to use it.'
         : 'Off: nothing leaves your PC. Turn it on to download models or engines, or to send reports.'],
       [{ label: 'Open the setting', run: c.onPrivacy }]);
     }
     case 'file-access': {
       const st = await window.lmzh.files.status();
-      if (!st.on) return note('File access', ['Off: models cannot read files on your PC.'], [{ label: 'Open the setting', run: c.onPrivacy }]);
+      if (!st.on) return note('File access', ['Off: models cannot read files on your PC.'], [{ label: 'Open the setting', run: c.onFileSetting ?? c.onPrivacy }]);
       const always = id ? await window.lmzh.files.allowed(id).catch(() => false) : false;
       return note('File access', [always
         ? 'On, and always allowed in this chat: the model may read the files you name without asking.'
-        : 'On: the model asks before it reads any file you name in this chat.'], [{ label: 'Open the setting', run: c.onPrivacy }]);
+        : 'On: the model asks before it reads any file you name in this chat.'], [{ label: 'Open the setting', run: c.onFileSetting ?? c.onPrivacy }]);
     }
     case 'report':
       if (c.onReport) { c.onReport(); return null; }
       return note('Report a problem', ['Coming soon.'], undefined, true);
+    case '?words':
+      return note('Not run', [`/${arg} takes no words after it, so your text was kept. Send /${arg} alone, or remove the "/" to send the text as a message.`], undefined, true);
+    case '?':
+      return note('No such command', [`There is no command or skill turned on named /${arg}. Type /help for the commands, or /skills for your skills.`], undefined, true);
     default:
       return null;
   }

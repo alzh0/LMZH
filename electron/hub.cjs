@@ -40,6 +40,7 @@ async function getBytes(rel) {
   const { net } = require('electron');
   const r = await net.fetch(`${BASE()}/${rel}`);
   if (!r.ok) throw new Error(`The Hub answered ${r.status}.`);
+  if (Number(r.headers.get('content-length')) > ITEM_LIMIT) throw new Error('That Hub file is too big.');
   const buf = Buffer.from(await r.arrayBuffer());
   if (buf.length > ITEM_LIMIT) throw new Error('That Hub file is too big.');
   return buf;
@@ -55,7 +56,7 @@ async function browse() {
   let index;
   try { index = JSON.parse((await getBytes('index.json')).toString('utf8')); } catch (e) { throw new Error(`The Hub's list could not be read: ${e.message}`); }
   const items = Array.isArray(index?.items) ? index.items : [];
-  return items.filter((i) => i && /^[\w.-]{1,64}$/.test(i.id) && ['preset', 'skill'].includes(i.kind) && Array.isArray(i.files) && i.files.length
+  return items.filter((i) => i && /^(?!\.+$)[\w.-]{1,64}$/.test(i.id) && ['preset', 'skill'].includes(i.kind) && Array.isArray(i.files) && i.files.length
     && i.files.length <= 50 && i.files.every((f) => safePath(f.path) && /^[0-9a-f]{64}$/.test(String(f.sha256))))
     .map((i) => ({ id: i.id, kind: i.kind, name: String(i.name || i.id).slice(0, 80), description: String(i.description || '').slice(0, 300),
       author: String(i.author || '').slice(0, 60), files: i.files.map((f) => ({ path: f.path, sha256: f.sha256 })) }));

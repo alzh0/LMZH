@@ -44,7 +44,7 @@ export function PresetPicker({ settings, api, onApply, onSaveDefault }: Props) {
                   Temperature {p.settings.temperature}{p.settings.systemPrompt ? ' · has a system prompt' : ''}
                 </span>
               </button>
-              <button className="menu-x" title="Delete preset"
+              <button className="menu-x" title="Delete preset" aria-label={confirmId === p.id ? `Delete ${p.name} now` : `Delete ${p.name}`}
                 onClick={() => { if (confirmId === p.id) { api.remove(p.id); setConfirmId(''); } else setConfirmId(p.id); }}>
                 {confirmId === p.id ? 'Delete?' : '✕'}
               </button>

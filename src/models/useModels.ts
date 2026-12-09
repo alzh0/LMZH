@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { LoadSettings, ModelEntry } from '../lmzh';
+import { onSpillChanged } from './SpillSwitch';
 
 /** The models in the user's folders, and their load settings. */
 export function useModels() {
@@ -9,11 +10,15 @@ export function useModels() {
 
   const refresh = useCallback(async () => {
     setScanning(true);
-    const [m, f] = await Promise.all([window.lmzh.listModels(), window.lmzh.modelFolders()]);
-    setModels(m); setFolders(f); setScanning(false);
+    try {
+      const [m, f] = await Promise.all([window.lmzh.listModels(), window.lmzh.modelFolders()]);
+      setModels(m); setFolders(f);
+    } catch { /* the list stays as it was */ } finally { setScanning(false); }
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
+  // "Allow spilling to RAM" changed (Models page or Settings): the fit verdicts are checked again.
+  useEffect(() => onSpillChanged(() => { refresh(); }), [refresh]);
   // A model finished downloading in Discover: it shows here and in the model menu at once.
   useEffect(() => window.lmzh.discover.onProgress((j) => { if (j.state === 'done') refresh(); }), [refresh]);
 

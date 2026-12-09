@@ -97,6 +97,7 @@ export async function streamReply(
       if (data === '[DONE]') return end();
       let chunk: any;
       try { chunk = JSON.parse(data); } catch { continue; }
+      if (chunk?.error) throw new Error(friendlyError(500, JSON.stringify(chunk.error)));
       const delta = chunk.choices?.[0]?.delta;
       if (!firstToken && (delta?.reasoning_content || delta?.content)) firstToken = performance.now();
       if (delta?.reasoning_content) onDelta('reasoning', delta.reasoning_content);

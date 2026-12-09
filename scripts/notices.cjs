@@ -42,7 +42,10 @@ const parts = [
   ['Qwen3.5 0.8B (the built-in helper AI model, GGUF by Unsloth), Copyright Alibaba Cloud (Qwen team)', 'qwen3.5-0.8b-LICENSE.txt'],
   ['Inter (the interface font, bundled in the app)', 'Inter-OFL.txt'],
   ['NVIDIA SkillSpector 2.13.8 (the skill and tool scanner), Copyright NVIDIA Corporation, from github.com/NVIDIA/skillspector', 'nvidia-skillspector-LICENSE.txt'],
-  ['Python 3.13 (the runtime that runs the skill scanner), Copyright Python Software Foundation', 'python-3.13-LICENSE.txt'],
+  ['Python 3.13 (the runtime that runs the skill scanner, and LMZH\'s own Python for tools), Copyright Python Software Foundation', 'python-3.13-LICENSE.txt'],
+  ['Windows build: Node.js 26.15.0 with npm (LMZH\'s own Node.js for tools), Copyright Node.js contributors and the projects it includes', 'nodejs-LICENSE.txt'],
+  ['Windows build: uv 0.13.13 (LMZH\'s own installer for Python tools), MIT license, Copyright Astral Software Inc.', 'uv-LICENSE-MIT.txt'],
+  ['Windows build: uv 0.13.13, also under the Apache License 2.0 (either license applies)', 'uv-LICENSE-APACHE.txt'],
   ['Linux build only: Python 3.13 standalone build and the OpenMP runtime', 'python-standalone-linux-NOTICE.txt'],
   ['Linux build only: Python 3.13 (standalone build), Copyright Python Software Foundation', 'python-3.13-linux-LICENSE.txt'],
   ['Linux build only: GCC runtime library libgomp (OpenMP), Copyright Free Software Foundation', 'gcc-runtime-libgomp-copyright.txt'],
@@ -54,7 +57,8 @@ for (const [title, file] of parts) {
 // The Python libraries the skill scanner uses (bin/skillspector/lib), each with its own license text.
 const pyLib = path.join(root, 'bin', 'skillspector', 'lib');
 let pyCount = 0;
-if (fs.existsSync(pyLib)) {
+if (!fs.existsSync(pyLib)) { console.error('bin/skillspector/lib is missing: the scanner libraries and their licenses cannot be listed. Run scripts/fetch-parts.cjs first.'); process.exit(1); }
+{
   for (const d of fs.readdirSync(pyLib).filter((x) => x.endsWith('.dist-info')).sort()) {
     const dir = path.join(pyLib, d);
     const meta = fs.readFileSync(path.join(dir, 'METADATA'), 'utf8');

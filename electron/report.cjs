@@ -17,11 +17,12 @@ const URL_LIMIT = 6000; // longer reports are pasted from the clipboard instead 
 function redact(text) {
   let t = String(text);
   const home = os.homedir();
-  const folders = [...(settings.get().modelFolders || [])].sort((a, b) => b.length - a.length);
+  const s = settings.get();
+  const folders = [...(s.modelFolders || []), s.colibriFolder].filter((f) => typeof f === 'string' && f).sort((a, b) => b.length - a.length);
   for (const f of folders) if (f) t = t.split(f).join('<model folder>');
   if (home) t = t.split(home).join('~');
   const user = os.userInfo().username;
-  if (user && user.length > 2) t = t.replace(new RegExp(user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '<user>');
+  if (user && user.length > 2) t = t.replace(new RegExp(`(?<![A-Za-z0-9])${user.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'gi'), '<user>');
   return t;
 }
 
@@ -126,7 +127,8 @@ async function github(text, title, withShot, dryRun = false) {
   const short = body.length <= URL_LIMIT;
   if (!short) await clipboard.writeText(body);
   let picture = '';
-  if (withShot && shot) { picture = path.join(app.getPath('temp'), `LMZH screenshot ${Date.now()}.png`); fs.writeFileSync(picture, shot); }
+  // One file, written over each time, so pictures of the window do not pile up in the temp folder.
+  if (withShot && shot) { picture = path.join(app.getPath('temp'), 'LMZH screenshot for report.png'); fs.writeFileSync(picture, shot); }
   const url = `${ISSUES}?${new URLSearchParams({ title: t, labels: 'problem', body: short ? body : 'The report is in your clipboard: paste it here (Ctrl+V).' })}`;
   if (!dryRun) {
     await shell.openExternal(url);

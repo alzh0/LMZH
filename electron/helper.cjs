@@ -1,5 +1,5 @@
 // The helper AI: a tiny model that ships with LMZH (bin/helper) and runs on the processor, so it
-// never takes graphics memory from the chat model. Off by default. When on, it judges messages
+// never takes graphics memory from the chat model. On by default (it can be turned off). It judges messages
 // for the auto model switch, writes chat titles and explains app words. It runs as its own
 // llama-server on 127.0.0.1 with a private key, and loads nothing from the internet.
 const { spawn } = require('node:child_process');
@@ -29,7 +29,7 @@ function modelFile() {
   return fs.existsSync(f) ? f : '';
 }
 
-function enabled() { return settings().get().helper?.on === true; }
+function enabled() { return settings().get().helper?.on !== false; } // on unless turned off
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -43,7 +43,7 @@ async function waitHealthy(port, key, deadline) {
   while (Date.now() < deadline) {
     if (!child) throw new Error('The helper stopped while starting.');
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${key}` } });
+      const r = await fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(3000) });
       if (r.ok) return;
     } catch { /* not listening yet */ }
     await new Promise((r) => setTimeout(r, 300));
@@ -69,16 +69,20 @@ function start(logDir) {
     const port = await freePort();
     if (gen !== generation || !enabled()) return state; // turned off meanwhile
     const key = crypto.randomBytes(24).toString('hex');
-    fs.mkdirSync(logDir, { recursive: true });
-    const log = fs.openSync(path.join(logDir, 'helper.log'), 'w');
+    let log;
+    try { fs.mkdirSync(logDir, { recursive: true }); log = fs.openSync(path.join(logDir, 'helper.log'), 'w'); } catch (e) {
+      failedAt = Date.now();
+      state = { status: 'error', port: 0, key: '', error: `The helper could not write its log: ${e.message}` };
+      return state;
+    }
     const threads = String(Math.max(2, Math.min(6, Math.floor(os.cpus().length / 2))));
     const c = spawn(SERVER(), [
-      '-m', file, '--host', '127.0.0.1', '--port', String(port), '--api-key', key,
+      '-m', file, '--alias', 'helper', '--host', '127.0.0.1', '--port', String(port), '--offline',
       '-ngl', '0', '-c', '4096', '-t', threads, '--parallel', '1', '--no-ui', '--no-ui-mcp-proxy',
     ], {
       windowsHide: true, stdio: ['ignore', log, log],
       // The processor only: with no graphics card visible it takes no graphics memory at all.
-      env: { ...process.env, CUDA_VISIBLE_DEVICES: '-1' },
+      env: require('./engines.cjs').childEnv({ CUDA_VISIBLE_DEVICES: '-1', LLAMA_API_KEY: key }),
     });
     child = c;
     // The engine could not be started (blocked by antivirus, say): an error, not a crash.
@@ -87,7 +91,8 @@ function start(logDir) {
       if (child === c) { child = null; failedAt = Date.now(); state = { status: 'error', port: 0, key: '', error: `The helper could not start: ${e.message}` }; }
     });
     state = { status: 'starting', port, key, error: '' };
-    c.on('exit', () => { try { fs.closeSync(log); } catch { /* closed */ } if (child === c) { child = null; state = { status: 'off', port: 0, key: '', error: '' }; } });
+    require('./orphans.cjs').record(c.pid);
+    c.on('exit', () => { require('./orphans.cjs').forget(c.pid); try { fs.closeSync(log); } catch { /* closed */ } if (child === c) { child = null; state = { status: 'off', port: 0, key: '', error: '' }; } });
     try {
       await waitHealthy(port, key, Date.now() + START_LIMIT_MS);
       if (gen !== generation) { c.kill(); return state; } // stopped meanwhile

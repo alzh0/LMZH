@@ -149,7 +149,10 @@ async function files(id) {
   // conversation memory per token is estimated from the size (about 52 KB × √billions at 16-bit,
   // close for current models: 147 KB for an 8B, 330-440 KB for a 70B).
   const billions = (m.gguf?.total || 0) / 1e9;
-  const perToken = billions > 0 ? 52000 * Math.sqrt(billions) : 0;
+  // Hybrid models (Qwen 3.5 and later, Qwen3-Next and similar) keep full attention in about a quarter of
+  // their layers, so their conversation memory per word is about a quarter.
+  const hybrid = /^(qwen35|qwen3next|qwen38|granitehybrid|nemotron_h|falcon_h1|lfm2|jamba)/i.test(String(m.gguf?.architecture || ''));
+  const perToken = billions > 0 ? 52000 * Math.sqrt(billions) * (hybrid ? 0.25 : 1) : 0;
   const info = perToken
     ? { ...(moe || {}), layers: 1, kvHeads: 1, keyLength: perToken / 4, valueLength: perToken / 4, trainedContext: Number(m.gguf?.context_length) || 0, estimatedKv: true }
     : moe;
@@ -209,6 +212,7 @@ async function downloadFile(job, repo, file, dest) {
   const reader = r.body.getReader();
   let checked = 0;
   try {
+    let got = 0;
     for (;;) {
       // The setting is read from disk, so it is looked at a few times a second, not per piece.
       if (Date.now() - checked > 250) {
@@ -218,8 +222,10 @@ async function downloadFile(job, repo, file, dest) {
       const { value, done } = await reader.read();
       if (done) break;
       hash.update(value);
-      await write(value);
       job.received += value.length;
+      got += value.length; // this file only (job.received counts every file of the download)
+      if (file.size && got > file.size) throw new Error('Hugging Face sent more than the file\'s listed size, so the download stopped.');
+      await write(value);
       job.tick();
     }
   } catch (e) {
@@ -261,7 +267,11 @@ async function download(repo, group, folder) {
   // and every file name must be a plain name that lands inside the chosen folder.
   const fresh = (await files(repo)).groups.find((g) => g.name === String(group?.name || ''));
   if (!fresh) throw new Error('That model version is no longer on Hugging Face.');
-  const list = fresh.files.filter((f) => /\.gguf$/i.test(f.name) && SAFE_FILE.test(path.posix.basename(f.name)));
+  const ggufs = fresh.files.filter((f) => /\.gguf$/i.test(f.name));
+  // A file name LMZH will not write (odd characters): the whole model is refused, never saved with a part missing.
+  const odd = ggufs.find((f) => !SAFE_FILE.test(path.posix.basename(f.name)));
+  if (odd) throw new Error(`LMZH cannot save "${path.posix.basename(odd.name)}" (its name has characters LMZH does not write), so this model is not downloaded.`);
+  const list = ggufs;
   if (!list.length) throw new Error('No .gguf files to download.');
   // The folder names the maker too ("gemma-3-27b-it-GGUF (unsloth)"): two makers often use the
   // same file names, and one must never replace the other's file.
@@ -332,6 +342,15 @@ function view(j) {
     folder: j.dir, speed: secs > 0 ? j.received / secs : 0 };
 }
 
+/** When LMZH quits: every download stops and its unfinished file is removed (never a whole file). */
+function stopAll() {
+  for (const j of jobs.values()) {
+    if (j.state !== 'downloading') continue;
+    j.ctrl.abort();
+    if (j.part) { try { fs.rmSync(j.part, { force: true }); } catch { /* removed once LMZH closes it */ } }
+  }
+}
+
 function cancel(id) {
   const j = jobs.get(Number(id));
   if (j && j.state === 'downloading') j.ctrl.abort();
@@ -339,7 +358,7 @@ function cancel(id) {
 }
 
 module.exports = {
-  search, query, files, download, cancel, moeInfo,
+  search, query, files, download, cancel, stopAll, moeInfo,
   list: () => [...jobs.values()].map(view),
   onProgress: (fn) => { emit = fn; },
 };

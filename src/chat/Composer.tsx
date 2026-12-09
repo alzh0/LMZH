@@ -7,7 +7,7 @@ import { COMMANDS as BUILT_IN, isCommand } from './commands';
 
 type Props = {
   ready: boolean; busy: boolean; hint: string; hintError?: boolean; onSend: (t: string, a: Attachment[]) => void; onStop: () => void;
-  attachments: Attachment[]; onAttachments: (a: Attachment[]) => void; notice: string;
+  attachments: Attachment[]; onAttachments: (a: Attachment[] | ((old: Attachment[]) => Attachment[])) => void; notice: string;
   thinking: boolean; onThinking: (on: boolean) => void;
   styles: ChatStyle[]; style: string; onStyle: (id: string) => void; placeholder?: string;
   /** One of LMZH's own "/" commands, typed or picked from the menu (never sent to the model). */
@@ -27,12 +27,16 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
   const [pick, setPick] = useState(0);
   const [closed, setClosed] = useState(false);
   const typed = text.match(/^\/([\w.-]*)$/);
+  // The skills in use, read when the box opens and again whenever a new "/" is started, so the menu
+  // and the send check always have a list ready (sending never waits for it).
+  const starting = text === '/';
   useEffect(() => {
-    if (!typed || skills) return;
-    window.lmzh.skills.status().then((s) => setSkills(s.on ? s.skills.filter((x) => x.enabled).map((x) => ({ name: x.name, about: x.description, kind: 'skill' as const })) : []))
-      .catch(() => setSkills([]));
-  }, [typed, skills]);
-  useEffect(() => { if (!text.startsWith('/')) { setSkills(null); setClosed(false); } }, [text]);
+    let live = true;
+    window.lmzh.skills.status().then((s) => { if (live) setSkills(s.on ? s.skills.filter((x) => x.enabled).map((x) => ({ name: x.name, about: x.description, kind: 'skill' as const })) : []); })
+      .catch(() => { if (live) setSkills((old) => old ?? []); });
+    return () => { live = false; };
+  }, [starting]);
+  useEffect(() => { if (!text.startsWith('/')) setClosed(false); }, [text]);
   const word = typed ? typed[1].toLowerCase() : '';
   // Commands first when the word starts their name, then skills; a skill named like a command is left
   // out (the command wins in the message box).
@@ -43,6 +47,8 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
     ? [...COMMANDS.filter(starts), ...(skills ?? []).filter((s) => !isCommand(s.name)), ...COMMANDS.filter((s) => !starts(s))]
       .filter((s) => s.name.toLowerCase().includes(word)).slice(0, 40)
     : [];
+  // A new word starts at the top match again.
+  useEffect(() => { setPick(0); }, [word]);
   // The highlighted line stays in view as the arrow keys move through a long menu.
   useEffect(() => { document.querySelector('.slash-menu .menu-item.current')?.scrollIntoView({ block: 'nearest' }); }, [pick, menu.length]);
   const choose = (s: Slash) => {
@@ -59,14 +65,22 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   };
 
-  const send = () => {
+  const send = async () => {
     // "/command words": runs in LMZH (even with no model ready), never sent.
-    const cmd = text.trim().match(/^\/([\w-]+)(?:\s+([\s\S]*))?$/);
+    const cmd = text.trim().match(/^\/([\w.-]+)(?:\s+([\s\S]*))?$/);
     if (cmd && isCommand(cmd[1]) && onCommand) {
+      const def = BUILT_IN.find((k) => k.name === cmd[1].toLowerCase());
+      if (def && !def.arg && (cmd[2] ?? '').trim()) { onCommand('?words', cmd[1].toLowerCase()); return; }
       onCommand(cmd[1].toLowerCase(), (cmd[2] ?? '').trim());
       setText('');
       requestAnimationFrame(grow);
       return;
+    }
+    // A mistyped command or a skill that is not turned on: say so and keep the text, never send it.
+    if (cmd && onCommand && !isCommand(cmd[1])) {
+      const list = skills ?? await window.lmzh.skills.status()
+        .then((st) => (st.on ? st.skills.filter((x) => x.enabled).map((x) => ({ name: x.name })) : [])).catch(() => null);
+      if (list && !list.some((s) => s.name.toLowerCase() === cmd[1].toLowerCase())) { onCommand('?', cmd[1]); return; }
     }
     if (!ready || busy || (!text.trim() && !attachments.length)) return;
     onSend(text, attachments);
@@ -80,7 +94,9 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
       const at = Math.min(pick, menu.length - 1);
       if (e.key === 'ArrowDown') { e.preventDefault(); setPick((at + 1) % menu.length); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setPick((at - 1 + menu.length) % menu.length); return; }
-      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') { e.preventDefault(); choose(menu[at]); setPick(0); return; }
+      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); choose(menu[at]); setPick(0); return; }
+      // Tab completes the name and never runs anything.
+      if (e.key === 'Tab') { e.preventDefault(); setText(`/${menu[at].name} `); setPick(0); return; }
       if (e.key === 'Escape') { e.preventDefault(); setClosed(true); return; }
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
@@ -92,13 +108,13 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
     const pics = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
     if (pics.length) {
       e.preventDefault();
-      readDropped(pics).then(({ added }) => onAttachments([...attachments, ...added]));
+      readDropped(pics).then(({ added }) => onAttachments((old) => [...old, ...added]));
       return;
     }
     const pasted = e.clipboardData.getData('text/plain');
     if (!isLongPaste(pasted)) return;
     e.preventDefault();
-    onAttachments([...attachments, pastedAttachment(pasted)]);
+    onAttachments((old) => [...old, pastedAttachment(pasted)]);
   };
 
   return (
