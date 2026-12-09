@@ -59,7 +59,7 @@ async function skillspector() {
   if (fs.existsSync(path.join(home, 'lib', 'skillspector'))) return;
   unzip(await get('python'), path.join(home, 'python'));
   fs.writeFileSync(path.join(home, 'python', 'python313._pth'), 'python313.zip\r\n.\r\n..\\lib\r\nimport site\r\n');
-  const reqs = path.join(root, 'scripts', 'linux', 'skillspector-reqs.txt'); // the same pinned versions everywhere
+  const reqs = path.join(root, 'scripts', 'skillspector-reqs.txt'); // the same pinned versions everywhere
   execFileSync('python', ['-m', 'pip', 'install', '--quiet', '--no-compile', '--no-deps', '--ignore-requires-python', '--target', path.join(home, 'lib'),
     '--python-version', '3.13', '--platform', 'win_amd64', '--implementation', 'cp', '--only-binary=:all:', '-r', reqs], { stdio: 'inherit' });
 }

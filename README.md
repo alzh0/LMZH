@@ -52,7 +52,7 @@ npm start
 ```
 
 The engines are not in this repo: `node scripts/fetch-parts.cjs win-x64` fetches every bundled part
-from its official source and checks it against a fixed checksum (on Linux: `bash scripts/linux/parts.sh`).
+from its official source and checks it against a fixed checksum (on Linux: `bash scripts/parts-linux.sh`).
 `npm run check` runs the type check, the tests and the build; `npm run installer:public` builds the
 Windows installer into `release/`.
 

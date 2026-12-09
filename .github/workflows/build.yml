@@ -46,6 +46,15 @@ jobs:
         run: node scripts/fetch-parts.cjs win-${{ matrix.arch }}
       - name: Build the installer
         run: node scripts/installer.cjs --public ${{ matrix.arch == 'arm64' && '--arm64' || '' }}
+      # The installer as built (unsigned); SignPath takes it from here when signing is set up.
+      - name: Keep the installer
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: LMZH-windows-${{ matrix.arch }}
+          path: release/*.exe
+          if-no-files-found: error
+          retention-days: 7
       - name: Sign (SignPath Foundation)
         if: vars.SIGNPATH_ENABLED == 'true'
         uses: signpath/github-action-submit-signing-request@v1
@@ -57,12 +66,12 @@ jobs:
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: release-signed
-      - uses: actions/upload-artifact@v4
+      - name: Keep the signed installer
+        if: vars.SIGNPATH_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
         with:
-          name: LMZH-windows-${{ matrix.arch }}
-          path: |
-            release/*.exe
-            release-signed/*.exe
+          name: LMZH-windows-${{ matrix.arch }}-signed
+          path: release-signed/*.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -82,7 +91,7 @@ jobs:
       - name: Checks
         run: npm run check
       - name: Fetch the bundled parts
-        run: bash scripts/linux/parts.sh
+        run: bash scripts/parts-linux.sh
       - name: Build the AppImage
         run: node scripts/installer.cjs --linux --public
       - uses: actions/upload-artifact@v4
