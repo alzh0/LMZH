@@ -1,0 +1,114 @@
+import { useState, type ReactNode } from 'react';
+import { IconBird, IconCompass, IconChevron, IconCube, IconCompose, IconFolder, IconGear, IconPanel, IconSearch, IconServer, LogoMark } from './Icons';
+import { ChatItem } from './ChatItem';
+import type { ChatListApi } from '../chat/useChatList';
+import type { ChatSummary } from '../lmzh';
+import { useInternet } from '../useInternet';
+
+export type Screen = 'chat' | 'projects' | 'models' | 'discover' | 'colibri' | 'server';
+
+type Props = {
+  screen: Screen;
+  onScreen: (s: Screen) => void;
+  collapsed: boolean;
+  onToggle: () => void;
+  onNewChat: () => void;
+  onSearch: () => void;
+  onSettings: () => void;
+  settingsOpen: boolean;
+  name: string;
+  list: ChatListApi;
+  openId: string | null;
+  onOpen: (id: string) => void;
+  onRenamed: (id: string, title: string) => void;
+  onDeleted: (id: string) => void;
+};
+
+/**
+ * The sidebar: New chat, Search and the places at the top, then Starred
+ * and Recents; the whole middle scrolls as one, so a short window still shows the chats. You (and
+ * Settings) sit at the bottom.
+ */
+export function Sidebar(p: Props) {
+  const { screen, onScreen, collapsed, onToggle, onNewChat, list } = p;
+  const net = useInternet();
+  const nav = (s: Screen, label: string, icon: ReactNode) => (
+    <button className={`side-item ${screen === s && !p.settingsOpen ? 'active' : ''}`} onClick={() => onScreen(s)} title={label}>
+      {icon}<span className="label">{label}</span>
+    </button>
+  );
+  const item = (c: ChatSummary) => (
+    <ChatItem key={c.id} chat={c} active={screen === 'chat' && p.openId === c.id}
+      onOpen={() => p.onOpen(c.id)}
+      onRename={(t) => { list.rename(c.id, t); p.onRenamed(c.id, t); }}
+      onStar={() => list.star(c.id, !c.starred)}
+      onDelete={() => { list.remove(c); p.onDeleted(c.id); }} />
+  );
+  const searching = list.query.trim().length > 0;
+  const none = list.starred.length + list.recents.length === 0;
+  const who = p.name.trim();
+  // Starred and Recents fold away with a click on their label.
+  const [folded, setFolded] = useState({ starred: false, recents: false });
+  const section = (key: 'starred' | 'recents', label: string) => (
+    <button className={`side-section ${folded[key] && !searching ? 'folded' : ''}`} aria-expanded={!folded[key] || searching}
+      onClick={() => setFolded((f) => ({ ...f, [key]: !f[key] }))}>{label}<IconChevron /></button>
+  );
+
+  return (
+    <aside className="sidebar">
+      <div className="side-head">
+        {!collapsed && <div className="brand"><LogoMark /><span>LMZH</span></div>}
+        <button className="icon-btn" onClick={onToggle} data-tip={collapsed ? undefined : 'Close sidebar'} data-tip-pos="below-end" title={collapsed ? 'Open sidebar (Ctrl+.)' : undefined} aria-label={collapsed ? 'Open sidebar (Ctrl+.)' : 'Close sidebar (Ctrl+.)'}>
+          <IconPanel />
+        </button>
+      </div>
+
+      <div className="side-scroll">
+        <button className="side-item new-chat" onClick={onNewChat} title="New chat">
+          <IconCompose /><span className="label">New chat</span>
+        </button>
+        {collapsed
+          ? <button className="side-item" onClick={p.onSearch} title="Search chats (Ctrl+K)"><IconSearch /></button>
+          : (
+            <label className="search" title="Search chats (Ctrl+K)">
+              <IconSearch />
+              <input placeholder="Search" aria-label="Search chats" value={list.query} onChange={(e) => list.setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') { list.setQuery(''); e.currentTarget.blur(); } }} />
+            </label>
+          )}
+        {nav('projects', 'Projects', <IconFolder />)}
+        {nav('models', 'Models', <IconCube />)}
+        {nav('discover', 'Discover', <IconCompass />)}
+        {nav('colibri', 'Colibri', <IconBird />)}
+        {nav('server', 'Local server', <IconServer />)}
+
+        {!collapsed && (
+          <div className="chat-list">
+            {list.starred.length > 0 && section('starred', 'Starred')}
+            {(searching || !folded.starred) && list.starred.map(item)}
+            {(list.recents.length > 0 || none) && section('recents', searching ? 'Results' : 'Recents')}
+            {(searching || !folded.recents) && list.recents.map(item)}
+            {none && <div className="side-empty">{searching ? 'No chats match.' : 'Your chats will appear here.'}</div>}
+          </div>
+        )}
+      </div>
+
+      <div className="side-foot">
+        <button className={`side-item profile ${p.settingsOpen ? 'active' : ''}`} onClick={p.onSettings} title="Settings">
+          <span className="avatar" aria-hidden="true">{(who[0] || 'Y').toUpperCase()}</span>
+          <span className="profile-name">{who || 'You'}</span>
+          {net.on
+            ? <span className="offline-badge online" title="Internet access is on (Settings)">Online</span>
+            : <span className="offline-badge" title="Outside connections are blocked">Offline</span>}
+          <span className="gear" aria-hidden="true"><IconGear /></span>
+        </button>
+      </div>
+
+      {list.deleted && (
+        <div className="toast" role="status">
+          Chat deleted<button onClick={list.undo}>Undo</button>
+        </div>
+      )}
+    </aside>
+  );
+}

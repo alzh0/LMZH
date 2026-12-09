@@ -1,0 +1,43 @@
+// the memory plan's parsing, the engine's memory flags and the freeze check.
+const test = require('node:test');
+const assert = require('node:assert');
+const fit = require('../electron/fit.cjs');
+const engine = require('../electron/engine.cjs');
+
+test('the planner line splits into engine arguments without quotes', () => {
+  const a = fit.splitArgs('-c 16384 -ngl 31 -ot "blk\.23\.ffn_down.*=CPU,blk\.24\.ffn_(up|down)_(ch|)exps=CPU"');
+  assert.deepStrictEqual(a, ['-c', '16384', '-ngl', '31', '-ot', 'blk\.23\.ffn_down.*=CPU,blk\.24\.ffn_(up|down)_(ch|)exps=CPU']);
+});
+
+test('the plan numbers come from the last trial that fitted', () => {
+  const log = [
+    'x |   - CUDA0 (RTX 4080) | 16275 = 15037 + (17174 = 16000 +     620 +     551) +      -15000 |',
+    'x |   - Host                |                    500 =   460 +       0 +      39                |',
+    'x |   - CUDA0 (RTX 4080) | 16275 = 15037 + (13916 = 12744 +     620 +     551) +      -12677 |',
+    'x |   - Host                |                   3874 =  3835 +       0 +      39                |',
+    'x |   - CUDA0 (RTX 4080) | 16275 = 15037 + (14500 = 13300 +     620 +     551) +      -12677 |',
+    'x |   - Host                |                   3300 =  3260 +       0 +      39                |',
+    'x common_params_fit_impl:   - CUDA0 (NVIDIA GeForce RTX 4080): 31 layers ( 8 overflowing),  13916 MiB used,   1120 MiB free',
+  ].join('\n');
+  const p = fit.parseLog(log);
+  assert.strictEqual(p.gpuMB, 13916);
+  assert.strictEqual(p.hostMB, 3874);
+  assert.strictEqual(p.gpuLayers, 31);
+  assert.strictEqual(p.splitLayers, 8);
+});
+
+test('compact conversation memory turns flash attention on', () => {
+  assert.deepStrictEqual(fit.memoryFlags({ kvCache: 'q8_0', flashAttn: 'off' }), ['-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0']);
+  assert.deepStrictEqual(fit.memoryFlags({ kvCache: 'f16', flashAttn: 'auto' }), ['-fa', 'auto', '-ctk', 'f16', '-ctv', 'f16']);
+});
+
+test('manual mode passes the user\'s layers and MoE experts, and turns the engine\'s own fitting off', () => {
+  const a = engine.memoryArgs({ mode: 'manual', gpuLayers: 20, cpuMoe: 12, context: 8192, kvCache: 'f16', flashAttn: 'auto' }, null);
+  assert.deepStrictEqual(a, ['-c', '8192', '-ngl', '20', '--n-cpu-moe', '12', '-fa', 'auto', '-ctk', 'f16', '-ctv', 'f16', '--fit', 'off']);
+});
+
+test('a model that needs more system memory than is free (minus 2 GB) is risky', () => {
+  assert.deepStrictEqual(engine.ramRisk(20638, 13700), { needMB: 20638, freeMB: 13700 });
+  assert.strictEqual(engine.ramRisk(3874, 13700), null);
+  assert.ok(engine.ramRisk(12000, 13700));
+});

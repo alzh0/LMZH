@@ -1,0 +1,87 @@
+// The only bridge between the window and the app. Exposes nothing that reaches the internet:
+// the engine's address is always 127.0.0.1 and its key is private to this run.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const ask = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
+
+contextBridge.exposeInMainWorld('lmzh', {
+  platform: process.platform,
+  engineStatus: ask('engine:status'),
+  loadModel: ask('engine:load'),
+  unloadModel: ask('engine:unload'),
+  ensureStopped: ask('engine:ensureStopped'),
+  onEngine: (fn) => {
+    const h = (_e, st) => fn(st);
+    ipcRenderer.on('engine:update', h);
+    return () => ipcRenderer.removeListener('engine:update', h);
+  },
+  listModels: ask('models:list'),
+  setModelLoad: ask('models:setLoad'),
+  modelFolders: ask('models:folders'),
+  addModelFolder: ask('models:addFolder'),
+  removeModelFolder: ask('models:removeFolder'),
+  gpuMemory: ask('gpu:memory'),
+  hardware: ask('hardware:specs'),
+  recordSpeed: ask('speeds:record'),
+  checkFit: ask('fit:check'),
+  files: { status: ask('files:status'), set: ask('files:set'), find: ask('files:find'), allowed: ask('files:allowed'), read: ask('files:read'), forget: ask('files:forget') },
+  discover: {
+    search: ask('discover:search'), query: ask('discover:query'), files: ask('discover:files'), download: ask('discover:download'),
+    cancel: ask('discover:cancel'), jobs: ask('discover:jobs'),
+    onProgress: (fn) => {
+      const h = (_e, job) => fn(job);
+      ipcRenderer.on('discover:progress', h);
+      return () => ipcRenderer.removeListener('discover:progress', h);
+    },
+  },
+  helper: { status: ask('helper:status'), set: ask('helper:set'), title: ask('helper:title'), explain: ask('helper:explain') },
+  welcome: { get: ask('welcome:get'), done: ask('welcome:done') },
+  power: { status: ask('power:status'), begin: ask('power:begin'), end: ask('power:end'), setPrice: ask('power:setPrice') },
+  privacy: { live: ask('privacy:live'), check: ask('privacy:check') },
+  auto: { get: ask('auto:get'), set: ask('auto:set'), pick: ask('auto:pick') },
+  systemMemory: ask('system:memory'),
+  prefs: { get: ask('prefs:get'), set: ask('prefs:set') },
+  projects: {
+    list: ask('projects:list'), get: ask('projects:get'), save: ask('projects:save'),
+    remove: ask('projects:remove'), addFiles: ask('projects:addFiles'),
+  },
+  desktop: { status: ask('desktop:status'), set: ask('desktop:set') },
+  exportData: ask('data:export'),
+  colibri: {
+    info: ask('colibri:info'), pickFolder: ask('colibri:pickFolder'), importGguf: ask('colibri:import'),
+    plan: ask('colibri:plan'), tune: ask('colibri:tune'), start: ask('colibri:start'), stop: ask('colibri:stop'),
+  },
+  onQuickEntry: (fn) => {
+    const h = () => fn();
+    ipcRenderer.on('app:quick-entry', h);
+    return () => ipcRenderer.removeListener('app:quick-entry', h);
+  },
+  internet: {
+    status: ask('internet:status'),
+    set: ask('internet:set'),
+    onChange: (fn) => {
+      const h = (_e, on) => fn(on);
+      ipcRenderer.on('internet:update', h);
+      return () => ipcRenderer.removeListener('internet:update', h);
+    },
+  },
+  chats: {
+    list: ask('chats:list'), get: ask('chats:get'), save: ask('chats:save'),
+    update: ask('chats:update'), remove: ask('chats:remove'), restore: ask('chats:restore'),
+    search: ask('chats:search'),
+  },
+  presets: { list: ask('presets:list'), save: ask('presets:save'), remove: ask('presets:remove') },
+  server: {
+    status: ask('server:status'), log: ask('server:log'), start: ask('server:start'), stop: ask('server:stop'),
+    configure: ask('server:configure'),
+    on: (fn) => {
+      const st = (_e, d) => fn('state', d);
+      const lg = (_e, d) => fn('log', d);
+      ipcRenderer.on('server:state', st); ipcRenderer.on('server:log', lg);
+      return () => { ipcRenderer.removeListener('server:state', st); ipcRenderer.removeListener('server:log', lg); };
+    },
+  },
+  chatDefaults: ask('settings:chatDefaults'),
+  setChatDefaults: ask('settings:setChatDefaults'),
+  copy: ask('copy'),
+});

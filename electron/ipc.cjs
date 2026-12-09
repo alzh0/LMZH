@@ -1,0 +1,293 @@
+// What the window may ask the app for. Nothing here reaches the internet.
+const { BrowserWindow, clipboard, dialog, ipcMain } = require('electron');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const engine = require('./engine.cjs');
+const gpu = require('./gpu.cjs');
+const models = require('./models.cjs');
+const settings = require('./settings.cjs');
+const chats = require('./chats.cjs');
+const presets = require('./presets.cjs');
+const apiServer = require('./apiServer.cjs');
+const internet = require('./internet.cjs');
+const prefs = require('./prefs.cjs');
+const projects = require('./projects.cjs');
+const desktop = require('./desktop.cjs');
+const exporter = require('./exporter.cjs');
+const colibri = require('./colibri.cjs');
+const hardware = require('./hardware.cjs');
+const willfit = require('./willfit.cjs');
+const autoswitch = require('./autoswitch.cjs');
+const privacy = require('./privacy.cjs');
+const power = require('./power.cjs');
+const helper = require('./helper.cjs');
+const discover = require('./discover.cjs');
+const fileaccess = require('./fileaccess.cjs');
+
+const LOGS = require('./paths.cjs').logsDir();
+const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
+
+const KV_TYPES = ['f16', 'q8_0', 'q4_0'];
+const FA_MODES = ['auto', 'on', 'off'];
+const GIB = 1024 ** 3;
+const cardBytes = () => (gpu.totalMB() || 16 * 1024) * 1024 * 1024; // 16 GB until the first reading
+
+/**
+ * Load settings for a model: the saved ones, else LMZH's defaults: the automatic
+ * memory plan, 16k context, full-precision conversation memory. A model that does not fit
+ * on the card gets the compact 8-bit memory (Gemma 3 27B: 47 -> 50 layers on the card,
+ * 10.5 -> 12.0 tokens/s), and one much bigger than the card also 8k context.
+ */
+function loadSettingsFor(m) {
+  const maxLayers = (m.info?.layers || 98) + 1;
+  const trained = m.info?.trainedContext || 4096;
+  const spills = m.size > cardBytes() - 2 * GIB;
+  const huge = m.size > cardBytes() * 1.3;
+  const saved = m.load || {};
+  return {
+    mode: saved.mode === 'manual' ? 'manual' : 'auto',
+    gpuLayers: Math.min(Number.isInteger(saved.gpuLayers) ? saved.gpuLayers : maxLayers, maxLayers),
+    cpuMoe: m.info?.experts > 0 && Number.isInteger(saved.cpuMoe) ? Math.min(saved.cpuMoe, maxLayers) : 0,
+    context: Math.min(CONTEXTS.includes(saved.context) ? saved.context : (huge ? 8192 : 16384), trained),
+    kvCache: KV_TYPES.includes(saved.kvCache) ? saved.kvCache : (spills ? 'q8_0' : 'f16'),
+    flashAttn: FA_MODES.includes(saved.flashAttn) ? saved.flashAttn : 'auto',
+  };
+}
+
+function listModels() {
+  return models.list(settings.get()).map((m) => ({ ...m, load: loadSettingsFor(m) }));
+}
+
+/** The helper AI's judge for the auto switch, when the helper is on (null otherwise). */
+function helperJudge() {
+  const h = helper.status();
+  return h.on && h.installed ? (text) => helper.judge(text, LOGS) : null;
+}
+
+/** Speeds measured on this PC, per model file: { tps, at }. */
+function speeds() {
+  const s = settings.get().speeds;
+  return s && typeof s === 'object' ? s : {};
+}
+
+/** The models with their "Will it fit?" verdict, tuned by the speeds measured so far. */
+async function listWithFit() {
+  const hw = await hardware.specs();
+  const freeMB = engine.freeForModelsMB();
+  const measured = speeds();
+  const all = listModels();
+  // A split model's measured speed is for all its parts, so its estimate must be too.
+  const sizeOf = (m) => (/-00001-of-\d{5}\.gguf$/i.test(path.basename(m.file)) ? splitSize(m.file) : m.size);
+  const plain = (m) => willfit.estimate(sizeOf(m), m.info, m.load, hw, freeMB).tokensPerSec;
+  const calibration = willfit.calibrate(all.filter((m) => measured[m.file]?.tps > 0 && m.load.mode === 'auto')
+    .map((m) => ({ measured: measured[m.file].tps, estimated: plain(m) })));
+  return all.map((m) => {
+    // A model split in parts (name-00001-of-00003.gguf): the first part speaks for all of them;
+    // the other parts are not models on their own.
+    const split = path.basename(m.file).match(/-(\d{5})-of-(\d{5})\.gguf$/i);
+    if (split && split[1] !== '00001') return m;
+    const size = split ? splitSize(m.file) : m.size;
+    if (!m.info?.layers || size < 50e6) return m;
+    return { ...m, fit: willfit.estimate(size, m.info, m.load, hw, freeMB, m.load.mode === 'auto' ? measured[m.file]?.tps || 0 : 0, calibration) };
+  });
+}
+
+/** The size of all the parts of a split model, from its first part. */
+function splitSize(first) {
+  let total = 0;
+  for (let i = 1; i < 100; i++) {
+    const part = first.replace(/-00001-of-(\d{5})\.gguf$/i, (_m, n) => `-${String(i).padStart(5, '0')}-of-${n}.gguf`);
+    try { total += fs.statSync(part).size; } catch { break; }
+  }
+  return total;
+}
+
+// The first reply after a load runs slower (the engine warms up), so its speed is not kept.
+let warmingUp = '';
+engine.onChange((st) => { if (st.status === 'loading') warmingUp = st.file; });
+
+/**
+ * Keeps the writing speed of a finished reply (automatic memory plan only, not the first reply
+ * after a load), averaged with earlier ones.
+ */
+function recordSpeed(file, tps) {
+  if (warmingUp === file) { warmingUp = ''; return false; }
+  const m = listModels().find((x) => x.file === file);
+  if (!m || m.load.mode !== 'auto' || !(tps > 0) || tps > 5000) return false;
+  const all = speeds();
+  const old = all[file]?.tps;
+  const next = old ? old * 0.6 + tps * 0.4 : tps;
+  settings.update({ speeds: { ...all, [file]: { tps: Math.round(next * 10) / 10, at: Date.now() } } });
+  return true;
+}
+
+async function loadModel(file, force = false) {
+  const m = listModels().find((x) => x.file === file);
+  if (!m) throw new Error('That model is no longer in your model folders.');
+  settings.update({ lastModel: file });
+  await colibri.stop(); // one model at a time
+  return engine.load(LOGS, { name: m.name, file: m.file, ...m.load }, force);
+}
+
+/** At start: load the model used last (or the copy in the project's models folder). */
+function loadStartModel() {
+  const all = listModels();
+  const last = settings.get().lastModel;
+  let local = [];
+  try { local = fs.readdirSync(require('./paths.cjs').projectModels()); } catch { /* none */ }
+  const pick = all.find((m) => m.file === last)
+    || all.find((m) => local.includes(path.basename(m.file)));
+  if (pick) loadModel(pick.file).catch(() => {});
+  if (helper.status().on) helper.start(LOGS);
+}
+
+/**
+ * A model name or file for Colibri's command line: never one that starts with "-" (it would be
+ * read as an option), and an import must be an existing .gguf file on this PC's own drives.
+ */
+function colibriArg(v, isFile = false) {
+  const s = String(v || '');
+  if (!s || s.startsWith('-')) throw new Error('Not a model.');
+  if (isFile && (!/^[A-Za-z]:\\.+\.gguf$/i.test(path.normalize(s)) || !fs.existsSync(s))) throw new Error('Choose a .gguf file on this PC.');
+  return s;
+}
+
+function wire() {
+  ipcMain.handle('copy', (_e, text) => { clipboard.writeText(String(text)); return true; });
+  ipcMain.handle('engine:status', () => (colibri.active() ? colibri.status() : engine.status()));
+  ipcMain.handle('engine:load', (_e, file, force) => loadModel(String(file), force === true));
+  ipcMain.handle('engine:ensureStopped', (_e, wrote) => (colibri.active() ? { stopped: true }
+    : engine.ensureStopped(LOGS, 3000, wrote !== false, () => apiServer.inFlight() > 0)));
+  ipcMain.handle('engine:unload', async () => { await colibri.stop(); await engine.unload(); return engine.status(); });
+  ipcMain.handle('gpu:memory', () => gpu.memory());
+  ipcMain.handle('projects:list', () => projects.list());
+  ipcMain.handle('projects:get', (_e, id) => projects.get(String(id)));
+  ipcMain.handle('projects:save', (_e, p) => projects.save(p || {}));
+  ipcMain.handle('projects:remove', (_e, id) => projects.remove(String(id)));
+  ipcMain.handle('projects:addFiles', (e, id) => projects.addFiles(BrowserWindow.fromWebContents(e.sender), String(id)));
+  ipcMain.handle('colibri:info', () => ({ installed: colibri.installed(), version: colibri.version(), folder: colibri.folder(), models: colibri.models() }));
+  ipcMain.handle('colibri:pickFolder', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showOpenDialog(win, { title: 'Folder for Colibri models', properties: ['openDirectory'] });
+    if (!r.canceled && r.filePaths[0]) settings.update({ colibriFolder: r.filePaths[0] });
+    return colibri.folder();
+  });
+  ipcMain.handle('colibri:import', (_e, file) => colibri.importGguf(colibriArg(file, true)));
+  ipcMain.handle('colibri:tune', (_e, model, ctx) => colibri.tune(colibriArg(model), Number(ctx) || 8192));
+  ipcMain.handle('colibri:plan', (_e, model, ctx) => colibri.plan(colibriArg(model), Number(ctx) || 8192));
+  ipcMain.handle('colibri:start', async (_e, model, ctx) => { const m = colibriArg(model); await engine.unload(); return colibri.start(LOGS, m, Number(ctx) || 8192); });
+  ipcMain.handle('colibri:stop', () => colibri.stop().then(() => engine.status()));
+  ipcMain.handle('desktop:status', () => desktop.status());
+  ipcMain.handle('desktop:set', (_e, patch) => desktop.set(patch || {}));
+  ipcMain.handle('data:export', (e, toFile) => exporter.exportAll(BrowserWindow.fromWebContents(e.sender), toFile));
+  ipcMain.handle('prefs:get', () => prefs.get());
+  ipcMain.handle('prefs:set', (_e, patch) => prefs.set(patch || {}));
+  ipcMain.handle('internet:status', () => internet.status());
+  ipcMain.handle('internet:set', (e, on) => internet.request(BrowserWindow.fromWebContents(e.sender), on === true));
+  ipcMain.handle('models:list', () => listWithFit());
+  ipcMain.handle('hardware:specs', () => hardware.specs());
+  ipcMain.handle('files:status', () => fileaccess.status());
+  ipcMain.handle('files:set', (_e, on) => fileaccess.setOn(on === true));
+  ipcMain.handle('files:find', (_e, text) => fileaccess.find(String(text || '')));
+  ipcMain.handle('files:allowed', (_e, chatId) => fileaccess.alwaysAllowed(String(chatId || '')));
+  ipcMain.handle('files:read', (_e, paths, chatId, answer) => fileaccess.read(paths, String(chatId || ''), String(answer || '')));
+  ipcMain.handle('files:forget', (_e, chatId) => fileaccess.forget(String(chatId || '')));
+  ipcMain.handle('discover:search', (_e, q) => discover.search(String(q || '')));
+  ipcMain.handle('discover:query', (_e, opts) => discover.query(opts || {}));
+  ipcMain.handle('discover:files', (_e, id) => discover.files(String(id || '')));
+  ipcMain.handle('discover:download', (_e, repo, group, folder) => discover.download(String(repo || ''), group, String(folder || '')));
+  ipcMain.handle('discover:cancel', (_e, id) => discover.cancel(id));
+  ipcMain.handle('discover:jobs', () => discover.list());
+  discover.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('discover:progress', job); });
+  ipcMain.handle('helper:status', () => helper.status());
+  ipcMain.handle('helper:set', (_e, on) => helper.set(on === true, LOGS));
+  ipcMain.handle('helper:title', (_e, q, a) => helper.title(String(q || ''), String(a || ''), LOGS));
+  ipcMain.handle('helper:explain', (_e, term) => helper.explain(String(term || ''), LOGS));
+  // The self-test's own data folder starts empty: it skips the welcome unless a test asks for it.
+  ipcMain.handle('welcome:get', () => settings.get().welcomed === true || (!!process.env.LMZH_SELFTEST && settings.get().welcomed !== false));
+  ipcMain.handle('welcome:done', () => { settings.update({ welcomed: true }); return true; });
+  ipcMain.handle('power:status', () => power.status());
+  ipcMain.handle('power:begin', () => power.begin());
+  ipcMain.handle('power:end', (_e, id) => power.end(Number(id)));
+  ipcMain.handle('power:setPrice', (_e, patch) => power.setPrice(patch || {}));
+  ipcMain.handle('privacy:live', () => privacy.live(settings.internetAccess()));
+  ipcMain.handle('privacy:check', () => privacy.check(settings.internetAccess()));
+  ipcMain.handle('auto:get', () => autoswitch.get());
+  ipcMain.handle('auto:set', (_e, patch) => {
+    // The quick and strong models must be models in the user's folders (or none).
+    const files = new Set(listModels().map((m) => m.file));
+    const p = { ...(patch || {}) };
+    for (const k of ['quick', 'strong']) if (p[k] !== undefined && p[k] !== '' && !files.has(String(p[k]))) delete p[k];
+    return autoswitch.set(p);
+  });
+  ipcMain.handle('auto:pick', (_e, text, attachments) =>
+    autoswitch.pick(String(text || ''), Number(attachments) || 0, listModels().map((m) => m.file), helperJudge()));
+  ipcMain.handle('speeds:record', (_e, file, tps) => recordSpeed(String(file), Number(tps)));
+  /** "Will it fit?" for a model not on this PC yet: its file size in GB, and whether it is a mixture of experts. */
+  ipcMain.handle('fit:check', async (_e, sizeGB, totalB, activeB) => {
+    const size = Math.max(0, Math.min(2000, Number(sizeGB) || 0)) * 1e9;
+    const tb = Number(totalB) || 0; const ab = Number(activeB) || 0;
+    const info = tb > 0 && ab > 0 && ab < tb
+      ? { layers: 0, experts: 64, expertsUsed: 8, sizeLabel: `${tb}B-A${ab}B` } : null;
+    return willfit.estimate(size, info, { context: 16384, kvCache: 'f16' }, await hardware.specs(), engine.freeForModelsMB());
+  });
+  ipcMain.handle('models:folders', () => settings.get().modelFolders);
+  ipcMain.handle('models:setLoad', (_e, file, load) => {
+    if (!listModels().some((m) => m.file === String(file))) return listWithFit(); // only models in the user's folders
+    const asked = Math.round(Number(load?.gpuLayers));
+    const gpuLayers = Number.isFinite(asked) ? Math.max(0, Math.min(999, asked)) : 999; // 999: all layers (capped per model)
+    const cpuMoe = Math.max(0, Math.min(999, Math.round(Number(load?.cpuMoe) || 0)));
+    const context = CONTEXTS.includes(Number(load?.context)) ? Number(load.context) : 16384;
+    const mode = load?.mode === 'manual' ? 'manual' : 'auto';
+    const kvCache = KV_TYPES.includes(load?.kvCache) ? load.kvCache : 'f16';
+    const flashAttn = FA_MODES.includes(load?.flashAttn) ? load.flashAttn : 'auto';
+    const all = settings.get().models;
+    settings.update({ models: { ...all, [String(file)]: { mode, gpuLayers, cpuMoe, context, kvCache, flashAttn } } });
+    return listWithFit();
+  });
+  ipcMain.handle('system:memory', () => ({ totalMB: Math.round(os.totalmem() / 1048576), freeMB: Math.round(os.freemem() / 1048576) }));
+  ipcMain.handle('models:addFolder', async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showOpenDialog(win, { title: 'Add a model folder', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return settings.get().modelFolders;
+    const folders = settings.get().modelFolders;
+    if (!folders.includes(r.filePaths[0])) settings.update({ modelFolders: [...folders, r.filePaths[0]] });
+    return settings.get().modelFolders;
+  });
+  ipcMain.handle('models:removeFolder', (_e, folder) => {
+    // Only forgets the folder; its files are never touched.
+    settings.update({ modelFolders: settings.get().modelFolders.filter((f) => f !== folder) });
+    return settings.get().modelFolders;
+  });
+  ipcMain.handle('chats:list', () => chats.list());
+  ipcMain.handle('chats:get', (_e, id) => chats.get(id));
+  ipcMain.handle('chats:save', (_e, chat) => chats.save(chat));
+  ipcMain.handle('chats:update', (_e, id, patch) => chats.update(id, patch));
+  ipcMain.handle('chats:remove', (_e, id) => chats.remove(id));
+  ipcMain.handle('chats:restore', (_e, id) => chats.restore(id));
+  ipcMain.handle('chats:search', (_e, q) => chats.search(q));
+  ipcMain.handle('settings:chatDefaults', () => settings.get().chatDefaults);
+  ipcMain.handle('settings:setChatDefaults', (_e, s) => { settings.update({ chatDefaults: chats.cleanSettings(s) }); return true; });
+  ipcMain.handle('presets:list', () => presets.list());
+  ipcMain.handle('presets:save', (_e, p) => presets.save(p));
+  ipcMain.handle('presets:remove', (_e, id) => presets.remove(String(id)));
+  ipcMain.handle('server:status', () => apiServer.status());
+  ipcMain.handle('server:log', () => apiServer.log());
+  ipcMain.handle('server:start', () => apiServer.start());
+  ipcMain.handle('server:stop', () => apiServer.stop());
+  ipcMain.handle('server:configure', (_e, patch) => apiServer.configure(patch || {}));
+  apiServer.onEvent((kind, data) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(`server:${kind}`, data);
+  });
+  if (apiServer.status().autoStart) apiServer.start();
+  chats.emptyOldTrash();
+  colibri.onChange((st) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engine:update', st);
+  });
+  engine.onChange((st) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engine:update', st);
+  });
+}
+
+module.exports = { wire, loadStartModel, listModels, loadModel, CONTEXTS };

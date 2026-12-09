@@ -1,0 +1,12 @@
+NVIDIA CUDA runtime files
+
+The Windows installer of LMZH includes these files from NVIDIA Corporation, unchanged:
+  resources/bin/llama/cudart64_13.dll, cublas64_13.dll, cublasLt64_13.dll (shipped with llama.cpp)
+  resources/bin/colibri/cudart64_12.dll (shipped with Colibri)
+
+They are not open source. They are Copyright (c) NVIDIA Corporation and are redistributed
+under the NVIDIA CUDA Toolkit End User License Agreement, which allows these runtime files
+to be shipped with an application:
+  https://docs.nvidia.com/cuda/eula/index.html
+
+They are not part of this repository and are not covered by LMZH's MIT license.

@@ -1,0 +1,32 @@
+{
+  "name": "lmzh",
+  "productName": "LMZH",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LMZH: a local, offline LLM runner on llama.cpp",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "typecheck": "tsc --noEmit",
+    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs",
+    "installer": "node scripts/installer.cjs",
+    "installer:public": "node scripts/installer.cjs --public",
+    "check": "npm run typecheck && npm run test:guard && npm run build"
+  },
+  "dependencies": {
+    "dompurify": "3.5.1",
+    "marked": "18.4.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

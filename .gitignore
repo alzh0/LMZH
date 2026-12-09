@@ -1,0 +1,14 @@
+node_modules/
+target/
+dist/
+bin/llama/
+/bin/colibri/
+*.gguf
+/models/
+logs/
+tools/
+dist/
+data/
+release/
+build-info.json
+/build/icon.ico
