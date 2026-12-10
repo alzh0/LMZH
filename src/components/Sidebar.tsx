@@ -2,7 +2,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { IconBug, IconChevron, IconCompose, IconGear, IconPanel, IconSearch, LogoMark } from './Icons';
 import { ChatItem } from './ChatItem';
 import type { ChatListApi } from '../chat/useChatList';
-import type { ChatSummary, SidebarLayout } from '../lmzh';
+import type { ChatSummary, SidebarLayout, SidebarTab } from '../lmzh';
 import { TAB_INFO } from './SidebarCard';
 import { useInternet } from '../useInternet';
 import { NetInfo } from './NetInfo';
@@ -47,6 +47,24 @@ export function Sidebar(p: Props) {
       {icon}<span className="label">{label}</span>
     </button>
   );
+  // One place of the sidebar's top part, in the order chosen in Settings › Appearance › Sidebar.
+  const place = (t: SidebarTab) => {
+    if (t === 'newchat') {
+      return <button className="side-item new-chat" onClick={onNewChat} title="New chat"><IconCompose /><span className="label">New chat</span></button>;
+    }
+    if (t === 'search') {
+      return collapsed
+        ? <button className="side-item" onClick={p.onSearch} title="Search chats (Ctrl+K)"><IconSearch /></button>
+        : (
+          <label className="search" title="Search chats (Ctrl+K)">
+            <IconSearch />
+            <input placeholder="Search" aria-label="Search chats" value={list.query} onChange={(e) => list.setQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') { list.setQuery(''); e.currentTarget.blur(); } }} />
+          </label>
+        );
+    }
+    return nav(t, TAB_INFO[t].label, TAB_INFO[t].icon);
+  };
   const item = (c: ChatSummary) => (
     <ChatItem key={c.id} chat={c} active={screen === 'chat' && p.openId === c.id}
       onOpen={() => p.onOpen(c.id)}
@@ -74,20 +92,11 @@ export function Sidebar(p: Props) {
       </div>
 
       <div className="side-scroll">
-        <button className="side-item new-chat" onClick={onNewChat} title="New chat">
-          <IconCompose /><span className="label">New chat</span>
-        </button>
-        {collapsed
-          ? <button className="side-item" onClick={p.onSearch} title="Search chats (Ctrl+K)"><IconSearch /></button>
-          : (
-            <label className="search" title="Search chats (Ctrl+K)">
-              <IconSearch />
-              <input placeholder="Search" aria-label="Search chats" value={list.query} onChange={(e) => list.setQuery(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Escape') { list.setQuery(''); e.currentTarget.blur(); } }} />
-            </label>
-          )}
-        <div className="side-places" onContextMenu={(e) => { e.preventDefault(); p.onCustomize(); }}>
-          {p.layout.order.filter((t) => !p.layout.hidden.includes(t)).map((t) => <Fragment key={t}>{nav(t, TAB_INFO[t].label, TAB_INFO[t].icon)}</Fragment>)}
+        <div className="side-places" onContextMenu={(e) => {
+          if ((e.target as HTMLElement).closest('input')) return; // the search box keeps its own menu (paste)
+          e.preventDefault(); p.onCustomize();
+        }}>
+          {p.layout.order.filter((t) => !p.layout.hidden.includes(t)).map((t) => <Fragment key={t}>{place(t)}</Fragment>)}
         </div>
 
         {!collapsed && (

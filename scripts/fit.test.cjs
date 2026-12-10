@@ -57,3 +57,15 @@ test('a model that needs more system memory than is free (minus 2 GB) is risky',
   assert.strictEqual(engine.ramRisk(3874, 13700), null);
   assert.ok(engine.ramRisk(12000, 13700));
 });
+
+test('a model too big for this PC memory gets a plain message with the numbers (issue 2)', () => {
+  const log = '0.01.813.416 W common_fit_params: failed to fit params to free device memory: was unable to fit model into system memory by reducing context, abort\n0.01.813.440 E llama_fit_params: failed to fit CLI arguments to free memory, exiting...';
+  const GB = 1024 ** 3;
+  const msg = fit.failureReason(log, { modelBytes: 16 * GB, ramBytes: 6 * GB, freeBytes: 2.5 * GB });
+  assert.match(msg, /too big for this PC's memory/);
+  assert.match(msg, /about 17\.6 GB/);
+  assert.match(msg, /this PC has 6\.0 GB of system memory \(2\.5 GB free now\)/);
+  assert.match(msg, /smaller version/);
+  assert.doesNotMatch(msg, /code 1|plan\.log/);
+  assert.match(fit.failureReason(log), /too big for this PC's memory/, 'still plain without the numbers');
+});

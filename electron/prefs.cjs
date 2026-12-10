@@ -8,12 +8,13 @@ const settings = require('./settings.cjs');
 const FONTS = ['default', 'sans', 'system', 'dyslexic'];
 const BUILT_IN = ['normal', 'concise', 'explanatory', 'formal'];
 // The sidebar's places, in their usual order. The user may reorder them and hide any.
-const TABS = ['projects', 'models', 'discover', 'skills', 'colibri', 'server'];
+const TABS = ['newchat', 'search', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'];
 
 /** A clean sidebar layout: every known place once, in the saved order, then any new ones. */
 function cleanSidebar(x) {
-  const saved = Array.isArray(x?.order) ? x.order.filter((t, i, a) => TABS.includes(t) && a.indexOf(t) === i) : [];
-  const order = [...saved, ...TABS.filter((t) => !saved.includes(t))];
+  const order = Array.isArray(x?.order) ? x.order.filter((t, i, a) => TABS.includes(t) && a.indexOf(t) === i) : [];
+  // A place the saved order does not know yet (New chat and Search joined later) goes where it usually is.
+  TABS.forEach((t, i) => { if (!order.includes(t)) order.splice(Math.min(i, order.length), 0, t); });
   const hidden = Array.isArray(x?.hidden) ? TABS.filter((t) => x.hidden.includes(t)) : [];
   return { order, hidden };
 }

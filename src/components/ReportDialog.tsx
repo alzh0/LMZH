@@ -35,7 +35,11 @@ export function ReportDialog({ chatId, onClose, onPrivacy }: Props) {
     return () => window.removeEventListener('keydown', esc);
   }, [onClose]);
 
-  const ready = what.trim().length > 0 && text.length > 0;
+  // A report needs a few real words about what happened: "..." or "x" tells nobody anything.
+  const letters = (what.match(/[\p{L}\p{N}]/gu) || []).length;
+  const words = what.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+  const described = letters >= 10 && words >= 3;
+  const ready = described && text.length > 0;
   const title = what.trim().split('\n')[0].slice(0, 80) || 'Problem report';
   const copy = async () => { await window.lmzh.report.copy(text); setDone('Copied. Paste it wherever you like.'); };
   const save = async () => {
@@ -65,6 +69,7 @@ export function ReportDialog({ chatId, onClose, onPrivacy }: Props) {
             <label className="report-field">
               <span className="row-title">What happened?</span>
               <textarea ref={box} rows={4} value={what} onChange={(e) => setWhat(e.target.value)} placeholder="For example: the model stopped loading after I changed the context length." />
+              {!described && <span className="row-sub report-need">Write a few words (at least three) about what happened, so the report can be sent.</span>}
             </label>
             <label className="report-field">
               <span className="row-title">What did you expect? <span className="faint">(optional)</span></span>

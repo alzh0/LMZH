@@ -169,7 +169,12 @@ function Avatar({ owner }: { owner: string }) {
   useEffect(() => {
     let live = true;
     let p = avatars.get(owner);
-    if (!p) { p = window.lmzh.discover.avatar(owner).catch(() => ''); avatars.set(owner, p); }
+    if (!p) {
+      p = window.lmzh.discover.avatar(owner).catch(() => '');
+      avatars.set(owner, p);
+      // No picture this time (a slow connection, say): asked again on the next card or visit, not kept as "none".
+      p.then((s) => { if (!s) avatars.delete(owner); });
+    }
     p.then((s) => { if (live) setSrc(s); });
     return () => { live = false; };
   }, [owner]);

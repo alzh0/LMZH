@@ -75,8 +75,21 @@ function parseLog(text, targetMB = TARGET_MB) {
  * A plain reason for the planner's known failures, from its log, or '' for any other failure:
  * a tensor format the engine does not know, or a speed-up helper that cannot run on its own.
  */
-function failureReason(text) {
+const gbText = (bytes) => `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+
+/**
+ * The plain-words reason in a planner log, or '' when there is none. `pc` (optional) = { modelBytes,
+ * ramBytes, freeBytes } for the "does not fit" message's numbers.
+ */
+function failureReason(text, pc = {}) {
   const t = String(text || '');
+  // llama-fit-params: "was unable to fit model into system memory" / "failed to fit ... to free memory".
+  if (/unable to fit model into (system|device) memory|failed to fit (CLI arguments|params) to free (device )?memory/i.test(t)) {
+    const need = pc.modelBytes > 0 ? ` It needs about ${gbText(pc.modelBytes * 1.1)} of memory` : ' It needs more memory than is free';
+    const have = pc.ramBytes > 0 ? `, and this PC has ${gbText(pc.ramBytes)} of system memory${pc.freeBytes > 0 ? ` (${gbText(pc.freeBytes)} free now)` : ''}` : '';
+    return `This model is too big for this PC's memory, even with the shortest context.${need}${have}. `
+      + 'Pick a smaller version (a lower Q number, or a model with fewer billions of parameters), or close other programs and try again.';
+  }
   const bad = [...t.matchAll(/invalid ggml type (\d+)/g)].map((m) => Number(m[1]));
   if (bad.length) {
     const { unsupportedTypes, unsupportedMessage } = require('./gguf.cjs');
@@ -130,7 +143,16 @@ function plan(logDir, model) {
       if (code !== 0 || !line) {
         let text = '';
         try { text = fs.readFileSync(logFile, 'utf8'); } catch { /* no log: the general reason below */ }
-        return reject(new Error(failureReason(text) || `The planner could not plan this model (code ${code}). See logs/plan.log.`));
+        // The model's size on disk (every part of a split model), for the plain "too big" message.
+        let modelBytes = 0;
+        try {
+          const split = /-00001-of-(\d{5})\.gguf$/i.exec(model.file);
+          const files = split ? Array.from({ length: Number(split[1]) }, (_, i) => model.file.replace(/-00001-of-/i, `-${String(i + 1).padStart(5, '0')}-of-`)) : [model.file];
+          modelBytes = files.reduce((a, f) => a + fs.statSync(f).size, 0);
+        } catch { /* no size: the message says less */ }
+        const os = require('node:os');
+        return reject(new Error(failureReason(text, { modelBytes, ramBytes: os.totalmem(), freeBytes: os.freemem() })
+          || `The planner could not plan this model (code ${code}). See logs/plan.log.`));
       }
       let numbers = {};
       try { numbers = parseLog(fs.readFileSync(logFile, 'utf8'), TARGET_MB + mmprojMB(model)) || {}; } catch { /* the plan line alone is enough */ }

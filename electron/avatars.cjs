@@ -65,6 +65,7 @@ async function fetchPicture(name) {
   const link = await avatarUrl(name);
   if (!link || !allowedUrl(link)) return null;
   const r = await net.fetch(link, { redirect: 'error' });
+  if (r.status === 429 || r.status >= 500) throw new Error(`answered ${r.status}`); // passing: asked again next time
   if (!r.ok) return null;
   const len = Number(r.headers.get('content-length') || 0);
   if (len > MAX_BYTES || !r.body) { if (r.body) r.body.cancel().catch(() => {}); return null; }

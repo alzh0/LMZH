@@ -5,9 +5,11 @@ import type { ReactNode } from 'react';
 import type { PrefsApi } from '../prefs';
 import { SIDEBAR_TABS } from '../prefs';
 import type { SidebarTab } from '../lmzh';
-import { IconBird, IconCompass, IconCube, IconFolder, IconServer, IconSliders, IconArrowUp, IconArrowDown } from './Icons';
+import { IconBird, IconCompass, IconCompose, IconCube, IconFolder, IconSearch, IconServer, IconSliders, IconArrowUp, IconArrowDown } from './Icons';
 
 export const TAB_INFO: Record<SidebarTab, { label: string; icon: ReactNode }> = {
+  newchat: { label: 'New chat', icon: <IconCompose /> },
+  search: { label: 'Search', icon: <IconSearch /> },
   projects: { label: 'Projects', icon: <IconFolder /> },
   models: { label: 'Models', icon: <IconCube /> },
   discover: { label: 'Discover', icon: <IconCompass /> },
@@ -32,7 +34,7 @@ export function SidebarCard({ prefs, Switch }: { prefs: PrefsApi; Switch: (p: { 
       <div className="row">
         <div>
           <div className="row-title">Sidebar</div>
-          <div className="row-sub">Choose the places the sidebar shows and their order. New chat and Search always stay at the top. Right-click a place in the sidebar to come back here.</div>
+          <div className="row-sub">Choose what the sidebar shows and in what order. A hidden New chat still works with Ctrl+N; hiding Search also turns off Ctrl+K. Right-click a place in the sidebar to come back here.</div>
         </div>
         <button className="btn" disabled={usual} onClick={() => save({ order: SIDEBAR_TABS, hidden: [] })}>Reset</button>
       </div>

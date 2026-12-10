@@ -172,7 +172,7 @@ export type ServerLogEntry = { time: number; method: string; path: string; statu
 export type ChatStyle = { id: string; name: string; instructions: string };
 export type ChatFont = 'default' | 'sans' | 'system' | 'dyslexic';
 /** What applies to every chat. `style` is a built-in id or one of `styles`. */
-export type SidebarTab = 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
+export type SidebarTab = 'newchat' | 'search' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
 export type SidebarLayout = { order: SidebarTab[]; hidden: SidebarTab[] };
 export type Prefs = { name: string; preferences: string; style: string; styles: ChatStyle[]; chatFont: ChatFont; thinking: boolean;
   /** Tell models the user may misspell words, so they read "kideny" as kidney (on by default). */ typoHelp: boolean;
