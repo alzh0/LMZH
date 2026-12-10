@@ -32,9 +32,11 @@ function PlanView({ plan }: { plan: unknown }) {
   );
 }
 
-function ModelRow({ m, engine, ctx, onChanged }: { m: ColibriModel; engine: EngineState; ctx: number; onChanged: () => void }) {
+function ModelRow({ m, engine, ctx, onChanged, onModels }: { m: ColibriModel; engine: EngineState; ctx: number; onChanged: () => void; onModels?: () => void }) {
   const [busy, setBusy] = useState('');
   const [out, setOut] = useState('');
+  const [network, setNetwork] = useState(false); // the file is in a network or shared folder
+  const [copied, setCopied] = useState('');
   const [plan, setPlan] = useState<unknown>(null);
   const running = engine.backend === 'colibri' && engine.file === m.path;
   const loading = running && engine.status === 'loading';
@@ -45,9 +47,22 @@ function ModelRow({ m, engine, ctx, onChanged }: { m: ColibriModel; engine: Engi
     setBusy('Preparing…');
     try {
       const r = await window.lmzh.colibri.importGguf(m.path);
-      setOut(r.code === 0 ? '' : r.out.slice(-1500));
-      onChanged();
+      setNetwork(!!r.network);
+      setOut(r.code === 0 ? '' : r.out.slice(-1500) || 'Prepare did not finish, and Colibri gave no reason.');
+      if (r.code === 0) onChanged();
     } catch (e) { fail(e); } finally { setBusy(''); }
+  };
+  const doCopy = async () => {
+    setBusy('Copying to this PC…');
+    const off = window.lmzh.colibri.onCopyProgress((p) => setBusy(`Copying to this PC: ${(p.done / 1e9).toFixed(1)} of ${(p.total / 1e9).toFixed(1)} GB…`));
+    try {
+      const r = await window.lmzh.colibri.copyLocal(m.path);
+      if (r.copied) {
+        setOut(''); setNetwork(false);
+        setCopied(`Copied to ${r.folder}. That folder is now the Colibri folder and one of your model folders: prepare the copy below, or open it on the Models page.`);
+        onChanged();
+      }
+    } catch (e) { fail(e); } finally { off(); setBusy(''); }
   };
   const doTune = async () => {
     setBusy('Measuring this PC with the model to find its fastest safe settings. This takes several minutes…');
@@ -90,12 +105,24 @@ function ModelRow({ m, engine, ctx, onChanged }: { m: ColibriModel; engine: Engi
       {plan && engine.backend !== 'colibri' && engine.status === 'ready' ? (
         <div className="note">A model is loaded on the Models screen now, so this plan counts only the memory it leaves. Start unloads it first, and Colibri then has more room.</div>
       ) : null}
-      {out && <pre className="colibri-out">{out}</pre>}
+      {out && (network
+        ? (
+          <div className="note error colibri-network" role="alert">
+            <span>{out}</span>
+            <span className="row-sub">Smaller models (most under about 40 GB) run much faster on the Models page: add this folder there to use the model as it is.</span>
+            <span className="row-actions">
+              <button className="btn primary" disabled={!!busy} onClick={doCopy}>Copy to this PC…</button>
+              {onModels && <button className="btn" onClick={onModels}>Open the Models page</button>}
+            </span>
+          </div>
+        )
+        : <pre className="colibri-out">{out}</pre>)}
+      {copied && <div className="note plan-note">{copied}</div>}
     </div>
   );
 }
 
-export function ColibriScreen({ engine }: { engine: EngineState }) {
+export function ColibriScreen({ engine, onModels }: { engine: EngineState; onModels?: () => void }) {
   const [info, setInfo] = useState<ColibriInfo | null>(null);
   const [ctx, setCtx] = useState(8192);
   const refresh = useCallback(async () => setInfo(await window.lmzh.colibri.info()), []);
@@ -132,7 +159,7 @@ export function ColibriScreen({ engine }: { engine: EngineState }) {
 
       <section className="card list-card">
         {info.models.length === 0 && <p className="row-sub">No models in the folder yet.</p>}
-        {info.models.map((m) => <ModelRow key={m.path} m={m} engine={engine} ctx={ctx} onChanged={refresh} />)}
+        {info.models.map((m) => <ModelRow key={m.path} m={m} engine={engine} ctx={ctx} onChanged={refresh} onModels={onModels} />)}
       </section>
 
       <p className="colibri-credit">

@@ -1167,3 +1167,63 @@ textarea, input:not([type]), input[type="text"], input[type="search"] { unicode-
 /* a model in a format the engine cannot load yet */
 .warn-chip { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
 .model-row .unsupported-note { margin-left: 20px; padding: 8px 12px; border-radius: 10px; line-height: 1.5; color: var(--text); background: color-mix(in srgb, var(--warn) 8%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); }
+
+/* Sidebar: the places follow Settings › Appearance › Sidebar; Report a problem sits next to the gear. */
+.side-places { display: contents; }
+.side-foot .report-btn { margin-left: auto; flex: none; }
+.helper-ask + .report-btn, .side-foot .report-btn + .gear-btn { margin-left: 0; }
+.tab-order { list-style: none; margin: 4px 0 6px; padding: 0; display: flex; flex-direction: column; }
+.tab-order-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--border); }
+.tab-order-row:first-child { border-top: 0; }
+.tab-order-name { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; }
+.tab-order-name svg { width: 17px; height: 17px; color: var(--muted); }
+.tab-order-row.is-hidden .tab-order-name { color: var(--muted); }
+.tab-order-actions { display: inline-flex; align-items: center; gap: 4px; }
+.tab-order-actions .toggle { margin-left: 8px; }
+.icon-btn.small { width: 28px; height: 28px; }
+.icon-btn.small svg { width: 15px; height: 15px; }
+
+/* Discover: the filters people use most in view, the rest folded under "More filters". */
+.discover-filters { align-items: flex-end; gap: 10px; }
+.discover-field { display: inline-flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-label { font-size: 11.5px; color: var(--muted); padding-left: 2px; }
+.more-filters { display: inline-flex; align-items: center; gap: 6px; }
+.more-filters svg { transition: transform .15s ease; }
+.more-filters[aria-expanded="true"] svg { transform: rotate(180deg); }
+.count-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 600; display: inline-grid; place-items: center; }
+.discover-more-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; padding: 12px; border-radius: 12px; background: var(--hover); animation: fold-in .16s var(--ease-out); }
+@keyframes fold-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.filter-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.filter-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px 3px 10px; border-radius: 99px; font-size: 12.5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); color: var(--text); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.filter-chip svg { width: 13px; height: 13px; color: var(--muted); }
+.filter-chip:hover svg { color: var(--text); }
+.filter-chips .link-btn { padding: 2px 4px; font-size: 12.5px; }
+
+/* Discover model cards: short by default (maker, name, license, the suggested version); a click shows the rest. */
+.hub-model { padding: 10px 4px 12px; }
+.hub-head { width: 100%; display: flex; align-items: center; gap: 12px; padding: 6px 8px; margin: 0 -8px; border-radius: 10px; text-align: left; color: var(--text); }
+.hub-head:hover { background: var(--hover); }
+.hub-avatar { width: 34px; height: 34px; border-radius: 9px; flex: none; object-fit: cover; background: var(--hover); }
+.hub-avatar.letter { display: grid; place-items: center; color: #fff; font-weight: 600; font-size: 15px; }
+.hub-names { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.hub-names .title { font-weight: 600; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-owner { font-size: 12.5px; color: var(--muted); }
+.hub-badges { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; flex: none; }
+.license-chip { text-transform: none; letter-spacing: 0; }
+.license-chip.warn { color: var(--warn); }
+.hub-toggle { flex: none; color: var(--muted); display: inline-grid; transition: transform .15s ease; }
+.hub-model.open .hub-toggle { transform: rotate(180deg); }
+.hub-model .hub-files { padding-left: 46px; }
+.hub-details { padding-left: 46px; animation: fold-in .16s var(--ease-out); }
+.hub-details .hub-files { padding-left: 0; }
+.hub-detail-badges:empty { display: none; }
+.hub-detail-badges { margin-top: 6px; }
+.pick-label { display: block; font-size: 11px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 1px; }
+.hub-group.pick .hub-file { white-space: normal; }
+.hub-more { align-self: flex-start; padding: 0; font-size: 13px; }
+
+/* Downloads that wait for the network */
+.job-actions { display: inline-flex; gap: 6px; flex: none; }
+.job-row.retrying .row-sub, .job-row.paused .row-sub { color: var(--warn); }
+.meter.waiting > div { background: var(--warn); opacity: .7; }

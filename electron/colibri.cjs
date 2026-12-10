@@ -104,6 +104,78 @@ async function importGguf(file) {
   return coli(args, IMPORT_LIMIT_MS);
 }
 
+/**
+ * Why Colibri cannot prepare `file`, in plain words (null when it can). A file in a network or
+ * shared folder (\\server\share, a mapped network drive, a virtual machine's shared folder) is
+ * refused: LMZH never hands such paths to Colibri, and Colibri reads the model from the drive all
+ * the time, which a network share is far too slow for.
+ */
+function fileProblem(file) {
+  const fileaccess = require('./fileaccess.cjs');
+  const s = path.normalize(String(file || ''));
+  if (!/\.gguf$/i.test(s)) return { text: 'Choose a .gguf file.', network: false };
+  if (s.startsWith('\\\\') || (/^[A-Za-z]:\\/.test(s) && !fileaccess.localPath(s))) {
+    return { network: true, text: 'LMZH cannot prepare a file in a network or shared folder (this one is on '
+      + `${s.startsWith('\\\\') ? s.split('\\').slice(0, 4).join('\\') : s.slice(0, 2)}). Colibri reads the model from the drive all the `
+      + 'time, so it needs the file on a drive of this PC. Copy it to this PC (the button below does it), then prepare the copy.' };
+  }
+  if (!/^[A-Za-z]:\\.+\.gguf$/i.test(s)) return { text: 'Choose a .gguf file on a drive of this PC.', network: false };
+  if (!fs.existsSync(s)) return { text: 'That file is no longer there. Press Look again.', network: false };
+  return null;
+}
+
+/**
+ * Copies a GGUF (and the other parts of a split model) from wherever it is (a network or shared
+ * folder) into `dest` on this PC, as `.part` first and renamed when complete. A file of the same name
+ * and size already there is kept; a different one is never replaced. Returns the copied paths.
+ */
+async function copyLocal(file, dest, onProgress = () => {}) {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  const split = base.match(/^(.*)-00001-of-(\d{5})\.gguf$/i);
+  const names = split
+    ? Array.from({ length: Number(split[2]) }, (_, i) => `${split[1]}-${String(i + 1).padStart(5, '0')}-of-${split[2]}.gguf`)
+    : [base];
+  const sizes = names.map((n) => fs.statSync(path.join(dir, n)).size);
+  const total = sizes.reduce((a, b) => a + b, 0);
+  try {
+    const st = fs.statfsSync(dest);
+    const free = Number(st.bavail) * Number(st.bsize);
+    if (free < total + 1024 ** 3) throw new Error(`Not enough free space there: the model needs ${(total / 1e9).toFixed(1)} GB, ${(free / 1e9).toFixed(1)} GB are free.`);
+  } catch (e) { if (/free space/.test(String(e.message))) throw e; }
+  let done = 0;
+  const out = [];
+  for (let i = 0; i < names.length; i++) {
+    const to = path.join(dest, names[i]);
+    if (fs.existsSync(to)) {
+      if (fs.statSync(to).size === sizes[i]) { done += sizes[i]; out.push(to); continue; }
+      throw new Error(`A different file named ${names[i]} is already in ${dest}. LMZH does not replace your files: choose another folder.`);
+    }
+    const part = `${to}.part`;
+    try {
+      await new Promise((resolve, reject) => {
+        const rs = fs.createReadStream(path.join(dir, names[i]));
+        const ws = fs.createWriteStream(part);
+        let last = 0;
+        rs.on('data', (d) => {
+          done += d.length;
+          if (Date.now() - last > 300) { last = Date.now(); onProgress({ done, total }); }
+        });
+        rs.on('error', reject); ws.on('error', reject); ws.on('finish', resolve);
+        rs.pipe(ws);
+      });
+      if (fs.statSync(part).size !== sizes[i]) throw new Error('The copy came out shorter than the file. Try again.');
+      fs.renameSync(part, to);
+    } catch (e) {
+      fs.rmSync(part, { force: true }); // no half copies left behind
+      throw e;
+    }
+    out.push(to);
+  }
+  onProgress({ done: total, total });
+  return out;
+}
+
 /** Measures this PC with the model and saves Colibri's fastest safe settings (minutes). */
 async function tune(model, ctx) {
   return coli(['tune', '--model', model, '--ctx', String(ctx)], TUNE_LIMIT_MS);
@@ -239,7 +311,7 @@ async function start(logDir, model, ctx = 8192) {
 }
 
 module.exports = {
-  installed, version, folder, models, importGguf, plan, tune, start, stop, memoryNeed, reasonFromLog,
+  installed, version, folder, models, importGguf, copyLocal, fileProblem, plan, tune, start, stop, memoryNeed, reasonFromLog,
   active: () => state.status !== 'idle',
   status: () => state,
   onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },

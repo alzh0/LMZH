@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from 'react';
-import { IconBird, IconCompass, IconChevron, IconCube, IconCompose, IconFolder, IconGear, IconPanel, IconSearch, IconServer, IconSliders, LogoMark } from './Icons';
+import { Fragment, useState, type ReactNode } from 'react';
+import { IconBug, IconChevron, IconCompose, IconGear, IconPanel, IconSearch, LogoMark } from './Icons';
 import { ChatItem } from './ChatItem';
 import type { ChatListApi } from '../chat/useChatList';
-import type { ChatSummary } from '../lmzh';
+import type { ChatSummary, SidebarLayout } from '../lmzh';
+import { TAB_INFO } from './SidebarCard';
 import { useInternet } from '../useInternet';
 import { NetInfo } from './NetInfo';
 import { HelperAsk } from './HelperAsk';
@@ -25,6 +26,12 @@ type Props = {
   onOpen: (id: string) => void;
   onRenamed: (id: string, title: string) => void;
   onDeleted: (id: string) => void;
+  /** The places shown and their order (Settings › Appearance › Sidebar). */
+  layout: SidebarLayout;
+  /** Opens Settings at the sidebar's own setting (a right-click on a place). */
+  onCustomize: () => void;
+  /** Opens Report a problem. */
+  onReport: () => void;
 };
 
 /**
@@ -79,12 +86,9 @@ export function Sidebar(p: Props) {
                 onKeyDown={(e) => { if (e.key === 'Escape') { list.setQuery(''); e.currentTarget.blur(); } }} />
             </label>
           )}
-        {nav('projects', 'Projects', <IconFolder />)}
-        {nav('models', 'Models', <IconCube />)}
-        {nav('discover', 'Discover', <IconCompass />)}
-        {nav('skills', 'Skills', <IconSliders />)}
-        {nav('colibri', 'Colibri', <IconBird />)}
-        {nav('server', 'Local server', <IconServer />)}
+        <div className="side-places" onContextMenu={(e) => { e.preventDefault(); p.onCustomize(); }}>
+          {p.layout.order.filter((t) => !p.layout.hidden.includes(t)).map((t) => <Fragment key={t}>{nav(t, TAB_INFO[t].label, TAB_INFO[t].icon)}</Fragment>)}
+        </div>
 
         {!collapsed && (
           <div className="chat-list">
@@ -107,6 +111,7 @@ export function Sidebar(p: Props) {
         </button>
         {!collapsed && <NetInfo on={net.on} onOpen={p.onPrivacy} />}
         {!collapsed && <HelperAsk />}
+        {!collapsed && <button className="icon-btn report-btn" onClick={p.onReport} aria-label="Report a problem" data-tip="Report a problem"><IconBug /></button>}
         {!collapsed && <button className="icon-btn gear-btn" onClick={p.onSettings} aria-label="Settings" data-tip="Settings"><IconGear /></button>}
       </div>
 

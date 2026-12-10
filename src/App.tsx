@@ -112,6 +112,9 @@ export function App() {
         onOpen={(id) => { chat.open(id); setScreen('chat'); }}
         onRenamed={(id, t) => { if (id === chat.chatId) chat.renamed(t); }}
         onDeleted={(id) => { window.lmzh.files.forget(id); chat.deleted(id); }}
+        layout={prefs.prefs.sidebar}
+        onCustomize={() => setSettingsOpen(true, 'appearance', '#setting-sidebar')}
+        onReport={() => setReporting(true)}
       />
       <main className="main">
         {screen === 'chat' && <ChatScreen engine={engine} chat={chat} models={models} onManage={() => setScreen('models')} onModelSettings={() => setSettingsOpen(true, 'models', '#setting-auto-switch')} onPrivacy={() => setSettingsOpen(true, 'privacy')} onFileSetting={() => setSettingsOpen(true, 'privacy', '#setting-files-reading')} onPrivacyProof={() => setSettingsOpen(true, 'privacy', '.privacy-card')} onSaveDefault={chatDefaults.save} presets={presets} prefs={prefs}
@@ -122,7 +125,7 @@ export function App() {
         {screen === 'models' && <ModelsScreen engine={engine} api={models} onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
         {screen === 'discover' && <DiscoverScreen onOpenSetting={() => setSettingsOpen(true, 'privacy')} />}
         {screen === 'skills' && <SkillsScreen onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
-        {screen === 'colibri' && <ColibriScreen engine={engine} />}
+        {screen === 'colibri' && <ColibriScreen engine={engine} onModels={() => setScreen('models')} />}
         {screen === 'projects' && (
           <ProjectsScreen api={projects} chats={list.all} openId={openProject} onOpenProject={setOpenProject}
             onNewChat={(pid) => { chat.clear(pid); setScreen('chat'); requestAnimationFrame(() => document.getElementById('composer-box')?.focus()); }}

@@ -7,6 +7,16 @@ const settings = require('./settings.cjs');
 // Default is DM Sans (the app's reading font); an older 'serif' value means the same.
 const FONTS = ['default', 'sans', 'system', 'dyslexic'];
 const BUILT_IN = ['normal', 'concise', 'explanatory', 'formal'];
+// The sidebar's places, in their usual order. The user may reorder them and hide any.
+const TABS = ['projects', 'models', 'discover', 'skills', 'colibri', 'server'];
+
+/** A clean sidebar layout: every known place once, in the saved order, then any new ones. */
+function cleanSidebar(x) {
+  const saved = Array.isArray(x?.order) ? x.order.filter((t, i, a) => TABS.includes(t) && a.indexOf(t) === i) : [];
+  const order = [...saved, ...TABS.filter((t) => !saved.includes(t))];
+  const hidden = Array.isArray(x?.hidden) ? TABS.filter((t) => x.hidden.includes(t)) : [];
+  return { order, hidden };
+}
 
 function cleanStyle(s) {
   const name = String(s?.name ?? '').trim().slice(0, 40);
@@ -26,10 +36,12 @@ function get() {
     style, styles,
     chatFont: FONTS.includes(s.chatFont) ? s.chatFont : 'default', // also turns an old 'serif' into 'default'
     thinking: s.thinking !== false, // Thinking on/off for every chat
+    typoHelp: s.typoHelp !== false, // models are told to read past spelling mistakes (on by default)
+    sidebar: cleanSidebar(s.sidebar),
   };
 }
 
-/** Saves the given fields (name, preferences, style, styles, chatFont) and returns them all. */
+/** Saves the given fields (name, preferences, style, styles, chatFont, thinking, typoHelp, sidebar) and returns them all. */
 function set(patch) {
   const now = get();
   const next = {};
@@ -43,8 +55,10 @@ function set(patch) {
   if (typeof patch.style === 'string') next.style = patch.style;
   if (FONTS.includes(patch.chatFont)) next.chatFont = patch.chatFont;
   if (typeof patch.thinking === 'boolean') next.thinking = patch.thinking;
+  if (typeof patch.typoHelp === 'boolean') next.typoHelp = patch.typoHelp;
+  if (patch.sidebar && typeof patch.sidebar === 'object') next.sidebar = cleanSidebar(patch.sidebar);
   settings.update(next);
   return get();
 }
 
-module.exports = { get, set, FONTS, BUILT_IN };
+module.exports = { get, set, cleanSidebar, FONTS, BUILT_IN, TABS };

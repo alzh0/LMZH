@@ -27,7 +27,7 @@ const DEFAULTS = {
   chatDefaults: null, // settings for new chats (system prompt, sampling)
 };
 const WRITABLE = new Set(['modelFolders', 'models', 'lastModel', 'chatDefaults', 'presets', 'server',
-  'profile', 'styles', 'style', 'chatFont', 'thinking',
+  'profile', 'styles', 'style', 'chatFont', 'thinking', 'typoHelp', 'sidebar',
   'quickEntry', 'closeToTray', 'zoom', 'colibriFolder', 'speeds', 'autoSwitch', 'power', 'helper', 'welcomed', 'filesReading', 'skills', 'mcp', 'scanner', 'engine', 'spill', 'autoUnload', 'hub']);
 
 function file() { return path.join(app.getPath('userData'), 'settings.json'); }

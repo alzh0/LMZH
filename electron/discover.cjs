@@ -13,6 +13,7 @@ const settings = require('./settings.cjs');
 const hardware = require('./hardware.cjs');
 const willfit = require('./willfit.cjs');
 const filter = require('./discoverFilter.cjs');
+const { fetchResume, isPassing, friendly } = require('./fetchResume.cjs');
 
 const HF = 'https://huggingface.co';
 const offline = () => !settings.internetAccess();
@@ -177,9 +178,14 @@ async function files(id) {
 
 // Downloads: one at a time per model version, the parts in order; checked against Hugging Face's
 // SHA-256 of each file, written as .part first and renamed only when complete and correct.
+// A passing network trouble (the PC slept, Wi-Fi dropped, the connection stalled) never loses the
+// download: it waits and continues from the bytes already saved, for about half an hour, then pauses
+// with a Resume button. Waking the PC from sleep tries again at once.
 const jobs = new Map();
 let nextJob = 1;
 let emit = () => {};
+// Seconds between tries: quick at first, then once a minute (about 30 minutes in all).
+const WAITS = [2, 5, 10, 20, 30, 45, ...Array(27).fill(60)];
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const SAFE_FILE = /^[\w.+ -]+\.gguf$/i; // letters, digits and . _ + - space: no folders, no ".." tricks
@@ -190,64 +196,6 @@ function inside(parent, child) {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-async function downloadFile(job, repo, file, dest) {
-  const url = `${HF}/${repo}/resolve/main/${file.name.split('/').map(encodeURIComponent).join('/')}`;
-  const r = await net.fetch(url, { signal: job.ctrl.signal });
-  if (r.status === 401 || r.status === 403) throw new Error('This model asks you to accept its terms on Hugging Face first, so LMZH cannot download it.');
-  if (!r.ok || !r.body) throw new Error(`Hugging Face answered ${r.status}.`);
-  const part = `${dest}.part`;
-  job.part = part;
-  const out = fs.createWriteStream(part);
-  let failed = null; // a write error (a full drive, a folder that refuses writing)
-  out.on('error', (e) => { failed = e; });
-  // Writes one piece; waits while the drive catches up, and fails at once on a write error.
-  const write = (chunk) => new Promise((res, rej) => {
-    if (failed) { rej(failed); return; }
-    if (out.write(chunk)) { res(); return; }
-    const onDrain = () => { out.off('error', onError); res(); };
-    const onError = (e) => { out.off('drain', onDrain); rej(e); };
-    out.once('drain', onDrain);
-    out.once('error', onError);
-  });
-  const hash = crypto.createHash('sha256');
-  const reader = r.body.getReader();
-  let checked = 0;
-  try {
-    let got = 0;
-    for (;;) {
-      // The setting is read from disk, so it is looked at a few times a second, not per piece.
-      if (Date.now() - checked > 250) {
-        checked = Date.now();
-        if (offline()) throw new Error('Internet access was turned off, so the download stopped.');
-      }
-      const { value, done } = await reader.read();
-      if (done) break;
-      hash.update(value);
-      job.received += value.length;
-      got += value.length; // this file only (job.received counts every file of the download)
-      if (file.size && got > file.size) throw new Error('Hugging Face sent more than the file\'s listed size, so the download stopped.');
-      await write(value);
-      job.tick();
-    }
-  } catch (e) {
-    reader.cancel().catch(() => {}); // closes the connection to Hugging Face at once
-    throw e;
-  } finally {
-    await new Promise((res) => {
-      if (failed || out.destroyed) { out.destroy(); res(); return; }
-      out.once('error', () => res());
-      out.end(res);
-    });
-  }
-  if (failed) throw failed;
-  if (file.sha256 && hash.digest('hex') !== file.sha256) {
-    fs.rmSync(part, { force: true });
-    throw new Error('The downloaded file did not match Hugging Face\'s checksum, so it was removed. Try again.');
-  }
-  fs.renameSync(part, dest);
-  job.part = '';
-}
-
 /** The SHA-256 of a file on disk, read in pieces. */
 function fileSha256(file) {
   return new Promise((resolve, reject) => {
@@ -256,9 +204,110 @@ function fileSha256(file) {
   });
 }
 
+const ACTIVE = new Set(['downloading', 'retrying', 'paused']);
+const gbText = (n) => `${(n / 1e9).toFixed(1)} GB`;
+
+/** Waits `ms`, or less when woken (Try now, the PC woke up); a cancel or pause ends the wait. */
+function nap(job, ms) {
+  return new Promise((resolve, reject) => {
+    const done = () => { clearTimeout(t); job.ctrl.signal.removeEventListener('abort', stop); job.wake = null; resolve(); };
+    const stop = () => { clearTimeout(t); job.wake = null; reject(Object.assign(new Error('Stopped.'), { name: 'AbortError' })); };
+    const t = setTimeout(done, ms);
+    job.wake = done;
+    job.ctrl.signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/** Runs (or continues) a download job: every file not yet complete, each one resumed where it stopped. */
+async function run(job) {
+  job.state = 'downloading'; job.error = ''; job.retryAt = 0; job.pausing = false;
+  job.mark = { t: Date.now(), bytes: job.received };
+  emit(view(job));
+  const { folder, list } = job;
+  const name = job.repo.split('/')[1];
+  let lastTrouble = null;
+  try {
+    let base = 0; // bytes of the files already complete
+    for (const f of list) {
+      const dest = path.join(job.dir, path.posix.basename(f.name));
+      if (!inside(job.dir, dest)) throw new Error('Not a safe file name.');
+      if (job.complete.has(f.name)) { base += f.size; continue; }
+      const same = async (p) => fs.existsSync(p) && fs.statSync(p).size === f.size && (!f.sha256 || await fileSha256(p) === f.sha256);
+      // Downloaded before into the older folder name (without the maker): the same file, kept there.
+      const older = path.join(folder, safeName(name), path.posix.basename(f.name));
+      if (!fs.existsSync(dest) && inside(folder, older) && await same(older)) {
+        job.complete.add(f.name); base += f.size; job.received = base; job.dir = path.dirname(older); continue;
+      }
+      if (fs.existsSync(dest)) {
+        // Already here: kept when its size and (when Hugging Face gives one) its checksum match.
+        // A different file with the same name is never replaced.
+        if (await same(dest)) { job.complete.add(f.name); base += f.size; job.received = base; continue; }
+        throw new Error(`A different file named ${path.basename(dest)} is already in ${job.dir}. LMZH does not replace your files: move or rename it, then try again.`);
+      }
+      const part = `${dest}.part`;
+      job.part = part;
+      const url = `${HF}/${job.repo}/resolve/main/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+      for (let tries = 0; ; tries++) {
+        try {
+          await fetchResume({
+            fetch: (u, opts) => net.fetch(u, opts), url, part, size: f.size, sha256: f.sha256,
+            signal: job.ctrl.signal, memo: job.memo,
+            onProgress: (n) => { job.received = base + n; job.tick(); },
+            check: () => { if (offline()) throw Object.assign(new Error('Internet access was turned off, so the download paused.'), { offline: true }); },
+          });
+          break;
+        } catch (e) {
+          if (job.ctrl.signal.aborted || e.offline || offline() || !isPassing(e)) throw e;
+          lastTrouble = e;
+          if (tries >= WAITS.length) throw Object.assign(new Error('gave up'), { pauseNow: true });
+          const secs = WAITS[tries];
+          job.state = 'retrying'; job.error = `${friendly(e)} Trying again by itself…`; job.retryAt = Date.now() + secs * 1000;
+          emit(view(job));
+          await nap(job, secs * 1000);
+          if (offline()) throw Object.assign(new Error('Internet access was turned off, so the download paused.'), { offline: true });
+          job.state = 'downloading'; job.error = ''; job.retryAt = 0; job.mark = { t: Date.now(), bytes: job.received };
+          emit(view(job));
+        }
+      }
+      fs.renameSync(part, dest);
+      job.part = ''; job.memo = {};
+      job.complete.add(f.name);
+      base += f.size; job.received = base;
+    }
+    job.state = 'done';
+  } catch (e) {
+    const cancelled = job.ctrl.signal.aborted && !job.pausing;
+    job.ctrl.abort(); // whatever went wrong, the connection to Hugging Face closes now
+    // Cut because Internet access was turned off: also close the connections kept for reuse.
+    if (offline()) electronSession.defaultSession.closeAllConnections().catch(() => {});
+    const offlineNow = e && (e.offline || offline());
+    job.retryAt = 0;
+    if (!cancelled && (job.pausing || e.pauseNow || offlineNow)) {
+      // Paused: the part file stays, so Resume continues from it.
+      job.state = 'paused';
+      job.reason = job.pausing ? 'user' : offlineNow ? 'offline' : 'network';
+      job.error = job.pausing ? `Paused at ${gbText(job.received)}.`
+        : offlineNow ? 'Internet access was turned off, so the download paused. Turn it on, then press Resume.'
+          : `${friendly(lastTrouble)} The download paused at ${gbText(job.received)}: press Resume to continue. It also tries again when the PC wakes up.`;
+      job.pausing = false;
+      emit(view(job));
+      return;
+    }
+    if (job.part) fs.rmSync(job.part, { force: true }); // no half files left behind
+    job.part = ''; job.memo = {};
+    job.state = cancelled ? 'cancelled' : 'error';
+    job.error = cancelled ? '' : e && e.code === 'ENOSPC' ? 'The drive is full, so the download stopped and the unfinished file was removed.'
+      : e && (e.code === 'EPERM' || e.code === 'EACCES') ? 'Windows did not allow LMZH to write in that folder. Choose another model folder.'
+        : e && (e.status === 401 || e.status === 403) ? 'This model asks you to accept its terms on Hugging Face first, so LMZH cannot download it.'
+          : e && e.status ? `Hugging Face answered ${e.status}.`
+            : String((e && e.message) || e);
+  }
+  emit(view(job));
+}
+
 /**
  * Downloads one model version (all its parts) of `repo` into `folder`, which must be one of the
- * user's model folders: <folder>/<repo name (maker)>/<file>. Returns the job id; progress comes as events.
+ * user's model folders: <folder>/<repo name (maker)>/<file>. Returns the job; progress comes as events.
  */
 async function download(repo, group, folder) {
   if (offline()) throw new Error(OFFLINE_ERROR);
@@ -268,24 +317,31 @@ async function download(repo, group, folder) {
   // and every file name must be a plain name that lands inside the chosen folder.
   const fresh = (await files(repo)).groups.find((g) => g.name === String(group?.name || ''));
   if (!fresh) throw new Error('That model version is no longer on Hugging Face.');
-  const ggufs = fresh.files.filter((f) => /\.gguf$/i.test(f.name));
+  const list = fresh.files.filter((f) => /\.gguf$/i.test(f.name));
   // A file name LMZH will not write (odd characters): the whole model is refused, never saved with a part missing.
-  const odd = ggufs.find((f) => !SAFE_FILE.test(path.posix.basename(f.name)));
+  const odd = list.find((f) => !SAFE_FILE.test(path.posix.basename(f.name)));
   if (odd) throw new Error(`LMZH cannot save "${path.posix.basename(odd.name)}" (its name has characters LMZH does not write), so this model is not downloaded.`);
-  const list = ggufs;
   if (!list.length) throw new Error('No .gguf files to download.');
   // The folder names the maker too ("gemma-3-27b-it-GGUF (unsloth)"): two makers often use the
   // same file names, and one must never replace the other's file.
   const [owner, name] = repo.split('/');
   const dir = path.join(folder, safeName(`${name} (${owner})`));
   if (!inside(folder, dir)) throw new Error('Not a safe folder name.');
-  if ([...jobs.values()].some((j) => j.state === 'downloading' && j.dir === dir && j.name === fresh.name)) {
+  const already = [...jobs.values()].find((j) => ACTIVE.has(j.state) && j.dir === dir && j.name === fresh.name);
+  if (already) {
+    if (already.state === 'paused') return resume(already.id);
     throw new Error('This version is already downloading.');
   }
   fs.mkdirSync(dir, { recursive: true });
   const total = list.reduce((a, f) => a + (f.size || 0), 0);
-  // Room on the drive for the whole model, plus 1 GB to spare for Windows.
-  const need = list.reduce((a, f) => a + (fs.existsSync(path.join(dir, path.posix.basename(f.name))) ? 0 : f.size || 0), 0);
+  // Room on the drive for the whole model (less what an unfinished .part already holds), plus 1 GB for Windows.
+  const need = list.reduce((a, f) => {
+    const p = path.join(dir, path.posix.basename(f.name));
+    if (fs.existsSync(p)) return a;
+    let part = 0;
+    try { part = fs.statSync(`${p}.part`).size; } catch { /* none */ }
+    return a + Math.max(0, (f.size || 0) - part);
+  }, 0);
   try {
     const st = fs.statfsSync(dir);
     const free = Number(st.bavail) * Number(st.bsize);
@@ -295,58 +351,74 @@ async function download(repo, group, folder) {
   } catch (e) { if (/free space/.test(String(e.message))) throw e; } // no reading: the download still shows a full drive
   const id = nextJob++;
   const job = {
-    id, repo, name: fresh.name, total, received: 0, started: Date.now(), state: 'downloading', error: '', dir,
-    ctrl: new AbortController(), last: 0,
-    tick() { if (Date.now() - this.last > 250) { this.last = Date.now(); emit(view(this)); } },
+    id, repo, name: fresh.name, total, received: 0, started: Date.now(), state: 'downloading', error: '', dir, folder, list,
+    ctrl: new AbortController(), last: 0, part: '', memo: {}, complete: new Set(), retryAt: 0, reason: '', wake: null,
+    mark: { t: Date.now(), bytes: 0 }, speed: 0,
+    tick() {
+      const now = Date.now();
+      if (now - this.mark.t >= 2000) { // the speed over the last few seconds, not since the start
+        this.speed = (this.received - this.mark.bytes) / ((now - this.mark.t) / 1000);
+        this.mark = { t: now, bytes: this.received };
+      }
+      if (now - this.last > 250) { this.last = now; emit(view(this)); }
+    },
   };
   jobs.set(id, job);
-  emit(view(job));
-  (async () => {
-    try {
-      for (const f of list) {
-        const dest = path.join(dir, path.posix.basename(f.name));
-        if (!inside(dir, dest)) throw new Error('Not a safe file name.');
-        const same = async (p) => fs.existsSync(p) && fs.statSync(p).size === f.size && (!f.sha256 || await fileSha256(p) === f.sha256);
-        // Downloaded before into the older folder name (without the maker): the same file, kept there.
-        const older = path.join(folder, safeName(name), path.posix.basename(f.name));
-        if (!fs.existsSync(dest) && inside(folder, older) && await same(older)) {
-          job.received += f.size; job.dir = path.dirname(older); continue;
-        }
-        if (fs.existsSync(dest)) {
-          // Already here: kept when its size and (when Hugging Face gives one) its checksum match.
-          // A different file with the same name is never replaced.
-          if (await same(dest)) { job.received += f.size; continue; }
-          throw new Error(`A different file named ${path.basename(dest)} is already in ${dir}. LMZH does not replace your files: move or rename it, then try again.`);
-        }
-        await downloadFile(job, repo, f, dest);
-      }
-      job.state = 'done';
-    } catch (e) {
-      const cancelled = job.ctrl.signal.aborted;
-      job.ctrl.abort(); // whatever went wrong, the connection to Hugging Face closes now
-      // Cut because Internet access was turned off: also close the connections kept for reuse.
-      if (offline()) electronSession.defaultSession.closeAllConnections().catch(() => {});
-      if (job.part) fs.rmSync(job.part, { force: true }); // no half files left behind
-      job.state = cancelled ? 'cancelled' : 'error';
-      job.error = cancelled ? '' : e && e.code === 'ENOSPC' ? 'The drive is full, so the download stopped and the unfinished file was removed.'
-        : e && (e.code === 'EPERM' || e.code === 'EACCES') ? 'Windows did not allow LMZH to write in that folder. Choose another model folder.'
-          : String((e && e.message) || e);
-    }
-    emit(view(job));
-  })();
+  run(job);
   return view(job);
 }
 
 function view(j) {
-  const secs = (Date.now() - j.started) / 1000;
   return { id: j.id, repo: j.repo, name: j.name, total: j.total, received: j.received, state: j.state, error: j.error,
-    folder: j.dir, speed: secs > 0 ? j.received / secs : 0 };
+    folder: j.dir, speed: j.state === 'downloading' ? Math.max(0, j.speed) : 0, retryAt: j.retryAt || 0 };
+}
+
+/** Continues a paused download (or starts a failed one again) from the bytes already saved. */
+function resume(id) {
+  const j = jobs.get(Number(id));
+  if (!j) throw new Error('That download is no longer in the list.');
+  if (j.state === 'retrying') { if (j.wake) j.wake(); return view(j); }
+  if (j.state !== 'paused' && j.state !== 'error') return view(j);
+  if (offline()) throw new Error(OFFLINE_ERROR);
+  j.ctrl = new AbortController();
+  j.speed = 0;
+  run(j);
+  return view(j);
+}
+
+/** Pauses a download; its part file stays for Resume. */
+function pause(id) {
+  const j = jobs.get(Number(id));
+  if (!j || (j.state !== 'downloading' && j.state !== 'retrying')) return false;
+  j.pausing = true;
+  j.ctrl.abort();
+  return true;
+}
+
+/** The PC woke up (or the network came back): downloads waiting on the network try again now. */
+function wakeAll() {
+  if (offline()) return;
+  for (const j of jobs.values()) {
+    if (j.state === 'retrying' && j.wake) j.wake();
+    else if (j.state === 'paused' && j.reason === 'network') { try { resume(j.id); } catch { /* stays paused */ } }
+  }
+}
+
+let watching = false;
+/** Called once the app is ready: a download waiting when the PC went to sleep continues when it wakes. */
+function init() {
+  if (watching) return;
+  watching = true;
+  const { powerMonitor } = require('electron');
+  // A few seconds after waking, so Wi-Fi has time to come back.
+  powerMonitor.on('resume', () => setTimeout(wakeAll, 5000));
+  powerMonitor.on('unlock-screen', () => setTimeout(wakeAll, 3000));
 }
 
 /** When LMZH quits: every download stops and its unfinished file is removed (never a whole file). */
 function stopAll() {
   for (const j of jobs.values()) {
-    if (j.state !== 'downloading') continue;
+    if (!ACTIVE.has(j.state)) continue;
     j.ctrl.abort();
     if (j.part) { try { fs.rmSync(j.part, { force: true }); } catch { /* removed once LMZH closes it */ } }
   }
@@ -354,12 +426,19 @@ function stopAll() {
 
 function cancel(id) {
   const j = jobs.get(Number(id));
-  if (j && j.state === 'downloading') j.ctrl.abort();
+  if (!j) return true;
+  if (j.state === 'downloading' || j.state === 'retrying') j.ctrl.abort();
+  else if (j.state === 'paused') {
+    // Nothing is running: remove the unfinished file here.
+    if (j.part) fs.rmSync(j.part, { force: true });
+    j.part = ''; j.memo = {}; j.state = 'cancelled'; j.error = '';
+    emit(view(j));
+  }
   return true;
 }
 
 module.exports = {
-  search, query, files, download, cancel, stopAll, moeInfo,
+  search, query, files, download, cancel, pause, resume, wakeAll, init, stopAll, moeInfo,
   list: () => [...jobs.values()].map(view),
   onProgress: (fn) => { emit = fn; },
 };

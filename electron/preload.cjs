@@ -67,7 +67,8 @@ contextBridge.exposeInMainWorld('lmzh', {
   },
   discover: {
     search: ask('discover:search'), query: ask('discover:query'), files: ask('discover:files'), download: ask('discover:download'),
-    cancel: ask('discover:cancel'), jobs: ask('discover:jobs'),
+    cancel: ask('discover:cancel'), pause: ask('discover:pause'), resume: ask('discover:resume'), jobs: ask('discover:jobs'),
+    avatar: ask('discover:avatar'),
     onProgress: (fn) => {
       const h = (_e, job) => fn(job);
       ipcRenderer.on('discover:progress', h);
@@ -91,6 +92,12 @@ contextBridge.exposeInMainWorld('lmzh', {
   colibri: {
     info: ask('colibri:info'), pickFolder: ask('colibri:pickFolder'), importGguf: ask('colibri:import'),
     plan: ask('colibri:plan'), tune: ask('colibri:tune'), start: ask('colibri:start'), stop: ask('colibri:stop'),
+    copyLocal: ask('colibri:copyLocal'),
+    onCopyProgress: (fn) => {
+      const h = (_e, p) => fn(p);
+      ipcRenderer.on('colibri:copyProgress', h);
+      return () => ipcRenderer.removeListener('colibri:copyProgress', h);
+    },
   },
   onQuickEntry: (fn) => {
     const h = () => fn();

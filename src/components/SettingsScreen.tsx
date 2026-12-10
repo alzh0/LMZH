@@ -13,6 +13,7 @@ import { AutoSwitchCard } from '../models/AutoSwitchCard';
 import { PrivacyCard } from './PrivacyCard';
 import { PowerPriceRow } from '../models/PowerCard';
 import { HelperCard } from '../models/HelperCard';
+import { SidebarCard } from './SidebarCard';
 
 const FONTS: { id: ChatFont; label: string }[] = [
   { id: 'default', label: 'Default' }, { id: 'sans', label: 'Inter' },
@@ -118,8 +119,8 @@ function DesktopCard({ onShortcuts }: { onShortcuts: () => void }) {
 }
 
 const SECTIONS = [
-  { id: 'general', label: 'General', icon: <IconUser />, words: 'profile name call you personal preferences' },
-  { id: 'appearance', label: 'Appearance', icon: <IconPalette />, words: 'theme colours colors light dark windows chat font dyslexia serif sans' },
+  { id: 'general', label: 'General', icon: <IconUser />, words: 'profile name call you personal preferences spelling typos mistakes misspelled' },
+  { id: 'appearance', label: 'Appearance', icon: <IconPalette />, words: 'theme colours colors light dark windows chat font dyslexia serif sans sidebar tabs menu order hide show places' },
   { id: 'styles', label: 'Styles', icon: <IconPen />, words: 'style normal concise explanatory formal create writing' },
   { id: 'models', label: 'Models', icon: <IconCube />, words: 'auto model switch quick strong helper ai power heat energy electricity price cost idle unload free graphics spill spilling ram system memory graphics vram' },
   { id: 'desktop', label: 'Desktop app', icon: <IconMonitor />, words: 'login startup quick entry hotkey tray zoom keyboard shortcuts' },
@@ -249,6 +250,13 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
                       onSave={(v) => prefs.set({ preferences: v })} />
                   </div>
                 </div>
+                <div className="card">
+                  <Row title="Understand spelling mistakes" sub={p.typoHelp
+                    ? 'On. Every chat tells the model you may misspell words, so it reads "kideny" as kidney instead of saying it does not know the word.'
+                    : 'Off. Models read your words exactly as typed.'}>
+                    <Switch on={p.typoHelp} label="Understand spelling mistakes" onChange={(v) => prefs.set({ typoHelp: v })} />
+                  </Row>
+                </div>
               </section>
             )}
 
@@ -271,6 +279,7 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
                     </div>
                   </Row>
                 </div>
+                <SidebarCard prefs={prefs} Switch={Switch} />
               </section>
             )}
 

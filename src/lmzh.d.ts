@@ -117,7 +117,7 @@ export type DiscoverFilters = { fit: string; size: string; quant: string; licens
 export type HubFile = { name: string; size: number; sha256: string };
 export type HubGroup = { name: string; files: HubFile[]; size: number; kind: 'model' | 'addon'; quant: string; fit?: FitVerdict; colibri?: boolean; moe?: boolean };
 export type HubFiles = { id: string; license: string; gated: boolean; downloads: number; params: number; arch: string; moe: boolean; skipped: number; groups: HubGroup[] };
-export type DownloadJob = { id: number; repo: string; name: string; total: number; received: number; state: 'downloading' | 'done' | 'error' | 'cancelled'; error: string; folder: string; speed: number };
+export type DownloadJob = { id: number; repo: string; name: string; total: number; received: number; state: 'downloading' | 'retrying' | 'paused' | 'done' | 'error' | 'cancelled'; error: string; folder: string; speed: number; /** When the next try starts (retrying only), ms since 1970. */ retryAt: number };
 
 export type HelperStatus = { on: boolean; installed: boolean; state: 'off' | 'starting' | 'ready' | 'error' | 'missing'; error: string };
 
@@ -172,7 +172,11 @@ export type ServerLogEntry = { time: number; method: string; path: string; statu
 export type ChatStyle = { id: string; name: string; instructions: string };
 export type ChatFont = 'default' | 'sans' | 'system' | 'dyslexic';
 /** What applies to every chat. `style` is a built-in id or one of `styles`. */
-export type Prefs = { name: string; preferences: string; style: string; styles: ChatStyle[]; chatFont: ChatFont; thinking: boolean };
+export type SidebarTab = 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
+export type SidebarLayout = { order: SidebarTab[]; hidden: SidebarTab[] };
+export type Prefs = { name: string; preferences: string; style: string; styles: ChatStyle[]; chatFont: ChatFont; thinking: boolean;
+  /** Tell models the user may misspell words, so they read "kideny" as kidney (on by default). */ typoHelp: boolean;
+  /** The order of the sidebar's places, and the ones hidden. */ sidebar: SidebarLayout };
 
 export type ColibriModel = { kind: 'model' | 'gguf'; name: string; path: string };
 export type ColibriInfo = { installed: boolean; version: string; folder: string; models: ColibriModel[] };
@@ -287,7 +291,13 @@ declare global {
         files: (id: string) => Promise<HubFiles>;
         download: (repo: string, group: HubGroup, folder: string) => Promise<DownloadJob>;
         cancel: (id: number) => Promise<boolean>;
+        /** Pauses a download; its unfinished file stays for Resume. */
+        pause: (id: number) => Promise<boolean>;
+        /** Continues a paused download from the bytes already saved (or tries a failed one again; or, while waiting, tries now). */
+        resume: (id: number) => Promise<DownloadJob>;
         jobs: () => Promise<DownloadJob[]>;
+        /** The maker's picture as a data: URL ('' when there is none); fetched only with Internet access on, then kept on this PC. */
+        avatar: (name: string) => Promise<string>;
         onProgress: (fn: (job: DownloadJob) => void) => () => void;
       };
       /** The built-in helper AI (on by default): titles, auto switch judging, explanations. */
@@ -332,7 +342,11 @@ declare global {
       colibri: {
         info: () => Promise<ColibriInfo>;
         pickFolder: () => Promise<string>;
-        importGguf: (file: string) => Promise<{ code: number; out: string }>;
+        /** `network`: the file is in a network or shared folder, which Colibri cannot use (copyLocal can copy it). */
+        importGguf: (file: string) => Promise<{ code: number; out: string; network?: boolean }>;
+        /** Copies a model found in a network or shared folder to a folder on this PC the user picks. */
+        copyLocal: (file: string) => Promise<{ copied: boolean; folder?: string; files?: string[] }>;
+        onCopyProgress: (fn: (p: { done: number; total: number }) => void) => () => void;
         plan: (model: string, ctx: number) => Promise<{ ok: boolean; plan: unknown; text: string }>;
         tune: (model: string, ctx: number) => Promise<{ code: number; out: string }>;
         start: (model: string, ctx: number) => Promise<EngineState>;

@@ -30,3 +30,31 @@ test("Colibri's memory error from its log becomes plain words", () => {
   fs.unlinkSync(f);
   assert.strictEqual(colibri.reasonFromLog(f), 'Colibri stopped while starting.');
 });
+
+test('Prepare says why a file cannot be used: a network or shared folder, a missing file', () => {
+  const share = colibri.fileProblem('\\\\nas\\share\\models\\gemma-4-26B-A4B-it-UD-IQ3_S.gguf');
+  assert.ok(share && share.network, 'a \\\\server\\share path is a network folder');
+  assert.match(share.text, /network or shared folder/);
+  assert.match(share.text, /\\\\nas\\share\)/, 'names the share');
+  assert.strictEqual(colibri.fileProblem('C:\\notes.txt').text, 'Choose a .gguf file.');
+  assert.match(colibri.fileProblem(path.join(os.tmpdir(), 'lmzh-none', 'x.gguf')).text, /no longer there/);
+  const f = path.join(os.tmpdir(), `lmzh-prep-${process.pid}.gguf`);
+  fs.writeFileSync(f, 'GGUF');
+  assert.strictEqual(colibri.fileProblem(f), null);
+  fs.unlinkSync(f);
+});
+
+test('Copy to this PC copies every part of a split model and never replaces a different file', async () => {
+  const from = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-from-'));
+  const to = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-to-'));
+  for (const n of ['m-00001-of-00002.gguf', 'm-00002-of-00002.gguf']) fs.writeFileSync(path.join(from, n), n.repeat(1000));
+  const seen = [];
+  const out = await colibri.copyLocal(path.join(from, 'm-00001-of-00002.gguf'), to, (p) => seen.push(p));
+  assert.strictEqual(out.length, 2);
+  assert.ok(out.every((f) => fs.readFileSync(f, 'utf8') === path.basename(f).repeat(1000)));
+  assert.deepStrictEqual(seen.at(-1), { done: 2 * 21000, total: 2 * 21000 });
+  assert.ok(!fs.readdirSync(to).some((n) => n.endsWith('.part')));
+  fs.writeFileSync(path.join(to, 'm-00001-of-00002.gguf'), 'different');
+  await assert.rejects(colibri.copyLocal(path.join(from, 'm-00001-of-00002.gguf'), to), /does not replace/);
+  fs.rmSync(from, { recursive: true, force: true }); fs.rmSync(to, { recursive: true, force: true });
+});

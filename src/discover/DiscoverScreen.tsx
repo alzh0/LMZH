@@ -8,7 +8,7 @@ import { useInternet } from '../useInternet';
 import { FitBadge, MaxContextChip, ToolsBadge } from '../models/FitBadge';
 import { gb } from '../models/vram';
 import { Select } from '../components/Select';
-import { IconSearch } from '../components/Icons';
+import { IconChevron, IconSearch, IconX } from '../components/Icons';
 
 const count = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 const mbps = (bps: number) => `${(bps / 1e6).toFixed(0)} MB/s`;
@@ -30,6 +30,9 @@ const FILTERS: { key: keyof DiscoverFilters; label: string; options: { value: st
   { key: 'task', label: 'Task', options: [{ value: 'any', label: 'Any task' }, { value: 'chat', label: 'Chat' }, { value: 'code', label: 'Code' }, { value: 'vision', label: 'Vision (pictures)' }] },
   { key: 'type', label: 'Type', options: [{ value: 'any', label: 'Any type' }, { value: 'normal', label: 'Normal' }, { value: 'moe', label: 'Mixture of experts' }] },
 ];
+// The filters most people use stay in view; the rest fold away under "More filters".
+const MAIN = FILTERS.filter((f) => f.key === 'fit' || f.key === 'size');
+const MORE = FILTERS.filter((f) => f.key !== 'fit' && f.key !== 'size');
 const NO_FILTERS: DiscoverFilters = { fit: 'any', size: 'any', quant: 'any', license: 'any', family: 'any', task: 'any', type: 'any' };
 
 function OfflineNote({ onOpenSetting }: { onOpenSetting: () => void }) {
@@ -46,26 +49,52 @@ function OfflineNote({ onOpenSetting }: { onOpenSetting: () => void }) {
   );
 }
 
+const ACTIVE = new Set<DownloadJob['state']>(['downloading', 'retrying', 'paused']);
+
+/** Seconds until `at`, counted down once a second. */
+function useCountdown(at: number) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!at) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [at]);
+  return at ? Math.max(0, Math.ceil((at - Date.now()) / 1000)) : 0;
+}
+
 function JobRow({ j }: { j: DownloadJob }) {
   const pct = j.total > 0 ? Math.min(100, (j.received / j.total) * 100) : 0;
+  const wait = useCountdown(j.state === 'retrying' ? j.retryAt : 0);
+  const [err, setErr] = useState('');
+  const act = (fn: () => Promise<unknown>) => { setErr(''); fn().catch((e) => setErr(cleanErr(e))); };
+  const d = window.lmzh.discover;
   return (
     <div className={`job-row ${j.state}`}>
       <div className="job-top">
         <span className="job-name">{j.name}</span>
         <span className="row-sub">
-          {j.state === 'downloading' && `${gb(j.received)} of ${gb(j.total)} · ${mbps(j.speed)}`}
+          {j.state === 'downloading' && `${gb(j.received)} of ${gb(j.total)}${j.speed > 0 ? ` · ${mbps(j.speed)}` : ''}`}
+          {j.state === 'retrying' && `${j.error} ${wait > 0 ? `Next try in ${wait} s.` : 'Trying now…'} ${gb(j.received)} of ${gb(j.total)} kept.`}
+          {j.state === 'paused' && j.error}
           {j.state === 'done' && `Done: saved in ${j.folder}. It is on the Models page now.`}
           {j.state === 'cancelled' && 'Cancelled.'}
           {j.state === 'error' && j.error}
         </span>
-        {j.state === 'downloading' && <button className="btn" onClick={() => window.lmzh.discover.cancel(j.id)}>Cancel</button>}
+        <span className="job-actions">
+          {j.state === 'retrying' && <button className="btn" onClick={() => act(() => d.resume(j.id))}>Try now</button>}
+          {(j.state === 'downloading' || j.state === 'retrying') && <button className="btn" onClick={() => act(() => d.pause(j.id))}>Pause</button>}
+          {j.state === 'paused' && <button className="btn primary" onClick={() => act(() => d.resume(j.id))}>Resume</button>}
+          {j.state === 'error' && <button className="btn" onClick={() => act(() => d.resume(j.id))}>Try again</button>}
+          {ACTIVE.has(j.state) && <button className="btn" onClick={() => act(() => d.cancel(j.id))}>Cancel</button>}
+        </span>
       </div>
-      {j.state === 'downloading' && <div className="meter"><div style={{ width: `${pct}%` }} /></div>}
+      {ACTIVE.has(j.state) && <div className={`meter ${j.state === 'downloading' ? '' : 'waiting'}`}><div style={{ width: `${pct}%` }} /></div>}
+      {err && <div className="note error">{err}</div>}
     </div>
   );
 }
 
-function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string; gated: boolean; folder: string; busy: boolean }) {
+function GroupRow({ g, repo, gated, folder, busy, pick }: { g: HubGroup; repo: string; gated: boolean; folder: string; busy: boolean; pick?: string }) {
   const [err, setErr] = useState('');
   const [starting, setStarting] = useState(false); // a click is being handled: a second click does nothing
   const start = async () => {
@@ -76,9 +105,11 @@ function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string;
   };
   const tooBig = g.fit?.level === 'no' && !g.fit?.needsSpill && !g.colibri; // needing RAM is allowed: the switch can be turned on later
   return (
-    <div className="hub-group">
+    <div className={`hub-group ${pick ? 'pick' : ''}`}>
       <div className="hub-group-main">
-        <span className="hub-file" title={g.files.map((f) => f.name).join('\n')}>{g.name}</span>
+        <span className="hub-file" title={g.files.map((f) => f.name).join('\n')}>
+          {pick && <span className="pick-label">{pick}</span>}{g.name}
+        </span>
         <div className="chips">
           {g.quant && <span className="chip">{g.quant}</span>}
           {g.files.length > 1 && <span className="chip" title="A big model split into parts; LMZH downloads all of them">{g.files.length} parts</span>}
@@ -86,7 +117,7 @@ function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string;
           {g.colibri
             ? <span className="chip colibri-chip" data-tip="Too big for your card and memory together, but a mixture of experts: the Colibri page can run it, slowly.">For Colibri</span>
             : <FitBadge fit={g.fit} />}
-          {!g.colibri && <MaxContextChip fit={g.fit} estimate />}
+          {!g.colibri && !pick && <MaxContextChip fit={g.fit} estimate />}
         </div>
         <button className="btn" disabled={gated || busy || starting || !folder || tooBig} onClick={start}
           title={!folder ? 'Choose a folder to save models in first (above the list)' : tooBig ? 'Too big for this PC' : busy ? 'A version of this model is downloading: wait for it to finish'
@@ -97,35 +128,101 @@ function GroupRow({ g, repo, gated, folder, busy }: { g: HubGroup; repo: string;
   );
 }
 
+const FIT_ORDER = { fits: 0, partly: 1, slow: 2, no: 3 } as const;
+/**
+ * The one version to suggest: the best quality that still runs well here. It runs on the graphics card
+ * if any does (else partly, else mostly in memory); among those, the biggest up to 8-bit (16-bit copies
+ * are rarely worth their size). When nothing runs here, the smallest.
+ */
+function suggest(versions: HubGroup[]): HubGroup | null {
+  if (!versions.length) return null;
+  const bits = (q: string) => { const m = /(?:^|[^A-Z])I?Q(\d)/i.exec(q); return /BF16|F16|F32/i.test(q) ? 16 : m ? Number(m[1]) : 0; };
+  const runs = versions.filter((v) => v.fit && v.fit.level !== 'no' && !v.fit.needsSpill && !v.colibri);
+  if (!runs.length) return [...versions].sort((a, b) => a.size - b.size)[0];
+  const best = Math.min(...runs.map((v) => FIT_ORDER[v.fit!.level]));
+  const tier = runs.filter((v) => FIT_ORDER[v.fit!.level] === best);
+  const sane = tier.filter((v) => bits(v.quant) <= 8);
+  return [...(sane.length ? sane : tier)].sort((a, b) => b.size - a.size)[0];
+}
+
+// Makers' pictures, kept for this visit (the main process keeps them on disk between visits).
+const avatars = new Map<string, Promise<string>>();
+function Avatar({ owner }: { owner: string }) {
+  const [src, setSrc] = useState('');
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let p = avatars.get(owner);
+    if (!p) { p = window.lmzh.discover.avatar(owner).catch(() => ''); avatars.set(owner, p); }
+    p.then((s) => { if (live) setSrc(s); });
+    return () => { live = false; };
+  }, [owner]);
+  // No picture (or not loaded yet): the maker's first letter on a colour of its own.
+  const hue = [...owner].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+  return src && !broken
+    ? <img className="hub-avatar" src={src} alt="" aria-hidden="true" onError={() => setBroken(true)} />
+    : <span className="hub-avatar letter" aria-hidden="true" style={{ background: `hsl(${hue} 45% 42%)` }}>{(owner[0] || '?').toUpperCase()}</span>;
+}
+
 function RepoCard({ r, folder, jobs }: { r: HubRepo; folder: string; jobs: DownloadJob[] }) {
+  const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
-  const shown = all ? r.versions : r.versions.slice(0, 4);
-  const busy = jobs.some((j) => j.repo === r.id && j.state === 'downloading');
+  const [owner, ...rest] = r.id.split('/');
+  const name = rest.join('/');
+  const pick = suggest(r.versions);
+  const busy = jobs.some((j) => j.repo === r.id && ACTIVE.has(j.state));
+  const shown = all ? r.versions : r.versions.slice(0, 6);
+  const sizes = r.versions.map((v) => v.size);
+  const range = sizes.length > 1 ? `${gb(Math.min(...sizes))} to ${gb(Math.max(...sizes))}` : sizes.length ? gb(sizes[0]) : '';
+  const unknownLicense = !r.license || r.license === 'unknown' || r.license === 'other';
   return (
-    <div className="hub-model">
-      <div className="hub-head">
-        <span className="title">{r.id}</span>
-        {r.moe && <span className="chip">MoE</span>}
-        <ToolsBadge t={r.tools} />
-      </div>
-      <div className="row-sub hub-meta">
-        {count(r.downloads)} downloads · {count(r.likes)} likes · license: {r.license}
-        {r.updated && ` · updated ${day(r.updated)}`}
-      </div>
-      {(!r.license || r.license === 'unknown' || r.license === 'other') && (
-        <div className="note">Its license is not given here: read it on the model's Hugging Face page before you use the model.</div>
-      )}
+    <div className={`hub-model ${open ? 'open' : ''}`}>
+      <button className="hub-head" aria-expanded={open} onClick={() => setOpen(!open)} title={open ? 'Show less' : 'Show every version and the details'}>
+        <Avatar owner={owner} />
+        <span className="hub-names">
+          <span className="title">{name}</span>
+          <span className="hub-owner">{owner}</span>
+        </span>
+        <span className="hub-badges">
+          {r.moe && <span className="chip" data-tip-pos="below-end" data-tip="Mixture of experts: big, but only a small part works on each word, so it runs faster than its size suggests.">MoE</span>}
+          <span className={`chip license-chip ${unknownLicense ? 'warn' : ''}`} data-tip-pos="below-end" data-tip="The model's own license: by downloading it you take it on.">{unknownLicense ? 'License not given' : r.license}</span>
+        </span>
+        <span className="hub-toggle"><IconChevron /></span>
+      </button>
       {r.gated && <div className="note">This model asks you to accept its terms on Hugging Face's site first, so LMZH cannot download it.</div>}
-      <div className="hub-files">
-        {shown.map((g) => <GroupRow key={g.name} g={g} repo={r.id} gated={r.gated} folder={folder} busy={busy} />)}
-        {r.versions.length > 4 && <button className="link-btn" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${r.versions.length} versions`}</button>}
-        {(r.addons > 0 || r.skipped > 0) && (
-          <div className="row-sub hub-hidden">
-            {r.addons > 0 && `${r.addons} add-on file${r.addons > 1 ? 's' : ''} left out (picture add-ons, LoRA adapters, draft heads): they are not models on their own. `}
-            {r.skipped > 0 && `${r.skipped} file${r.skipped > 1 ? 's' : ''} in other formats (.safetensors, .bin) left out: LMZH cannot run them.`}
+      {pick && !open && (
+        <div className="hub-files">
+          <GroupRow g={pick} repo={r.id} gated={r.gated} folder={folder} busy={busy}
+            pick={pick.fit && pick.fit.level !== 'no' && !pick.fit.needsSpill && !pick.colibri ? 'Suggested for your PC' : 'Smallest version'} />
+          {r.versions.length > 1 && (
+            <button className="link-btn hub-more" onClick={() => setOpen(true)}>
+              {r.versions.length - 1} more version{r.versions.length > 2 ? 's' : ''} ({range}) and details
+            </button>
+          )}
+        </div>
+      )}
+      {open && (
+        <div className="hub-details">
+          <div className="row-sub hub-meta">
+            {count(r.downloads)} downloads · {count(r.likes)} likes · license: {r.license}
+            {r.updated && ` · updated ${day(r.updated)}`}
           </div>
-        )}
-      </div>
+          <div className="hub-detail-badges"><ToolsBadge t={r.tools} /></div>
+          {unknownLicense && (
+            <div className="note">Its license is not given here: read it on the model's Hugging Face page before you use the model.</div>
+          )}
+          <div className="hub-files">
+            {shown.map((g) => <GroupRow key={g.name} g={g} repo={r.id} gated={r.gated} folder={folder} busy={busy} />)}
+            {r.versions.length > 6 && <button className="link-btn" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${r.versions.length} versions`}</button>}
+            {(r.addons > 0 || r.skipped > 0) && (
+              <div className="row-sub hub-hidden">
+                {r.addons > 0 && `${r.addons} add-on file${r.addons > 1 ? 's' : ''} left out (picture add-ons, LoRA adapters, speed-up helpers): they are not models on their own. `}
+                {r.skipped > 0 && `${r.skipped} file${r.skipped > 1 ? 's' : ''} in other formats (.safetensors, .bin) left out: LMZH cannot run them.`}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -205,6 +302,8 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
   }, [loadMore]);
 
   const active = (Object.keys(NO_FILTERS) as (keyof DiscoverFilters)[]).filter((k) => filters[k] !== 'any').length;
+  const moreActive = MORE.filter((f) => filters[f.key] !== 'any').length;
+  const [moreOpen, setMoreOpen] = useState(false);
 
   return (
     <div className="page wide discover-page">
@@ -228,14 +327,38 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
               <button className="btn primary" type="submit">Search</button>
             </form>
             <div className="discover-filters">
-              <span className="discover-sort"><span className="row-sub">Sort</span>
-                <Select label="Sort by" value={sort} onChange={setSort} options={SORTS} /></span>
-              {FILTERS.map((f) => (
-                <Select key={f.key} label={f.label} value={filters[f.key]} className={filters[f.key] !== 'any' ? 'filter-on' : ''}
-                  onChange={(v) => setFilters((x) => ({ ...x, [f.key]: v }))} options={f.options} />
+              <div className="discover-field"><span className="field-label">Sort by</span>
+                <Select label="Sort by" value={sort} onChange={setSort} options={SORTS} /></div>
+              {MAIN.map((f) => (
+                <div key={f.key} className="discover-field"><span className="field-label">{f.label}</span>
+                  <Select label={f.label} value={filters[f.key]} className={filters[f.key] !== 'any' ? 'filter-on' : ''}
+                    onChange={(v) => setFilters((x) => ({ ...x, [f.key]: v }))} options={f.options} /></div>
               ))}
-              {active > 0 && <button className="link-btn" onClick={() => setFilters(NO_FILTERS)}>Clear filters ({active})</button>}
+              <button className={`btn more-filters ${moreOpen ? 'on' : ''}`} aria-expanded={moreOpen} aria-controls="discover-more-filters"
+                onClick={() => setMoreOpen(!moreOpen)}>
+                More filters{moreActive > 0 && <span className="count-badge">{moreActive}</span>}<IconChevron />
+              </button>
             </div>
+            {moreOpen && (
+              <div className="discover-more-filters" id="discover-more-filters">
+                {MORE.map((f) => (
+                  <div key={f.key} className="discover-field"><span className="field-label">{f.label}</span>
+                    <Select label={f.label} value={filters[f.key]} className={filters[f.key] !== 'any' ? 'filter-on' : ''}
+                      onChange={(v) => setFilters((x) => ({ ...x, [f.key]: v }))} options={f.options} /></div>
+                ))}
+              </div>
+            )}
+            {active > 0 && (
+              <div className="filter-chips" aria-label="Filters in use">
+                {FILTERS.filter((f) => filters[f.key] !== 'any').map((f) => (
+                  <button key={f.key} className="filter-chip" onClick={() => setFilters((x) => ({ ...x, [f.key]: 'any' }))}
+                    aria-label={`Remove filter ${f.label}: ${f.options.find((o) => o.value === filters[f.key])?.label}`}>
+                    <span className="faint">{f.label}:</span> {f.options.find((o) => o.value === filters[f.key])?.label}<IconX />
+                  </button>
+                ))}
+                <button className="link-btn" onClick={() => setFilters(NO_FILTERS)}>Clear all</button>
+              </div>
+            )}
             <div className="discover-options">
               <span className="row-sub discover-status" role="status">
                 {loading ? 'Asking Hugging Face…' : res ? `Refreshed ${ago} from Hugging Face · ${res.repos.length} of ${res.checked} models checked match` : ''}
@@ -250,7 +373,7 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
                 <button className="btn primary" onClick={async () => { const f = await window.lmzh.addModelFolder(); setFolders(f); setFolder((x) => x || f[0] || ''); }}>Choose a folder</button>
               </div>
             )}
-            <p className="row-sub discover-net">Internet access is on. Turn it off in Settings › Privacy when you are done, if you want it off. Your downloaded models keep working offline.</p>
+            <p className="row-sub discover-net">Internet access is on. Downloaded models keep working offline, so you can turn it off again when you are done.</p>
           </section>
           {jobs.length > 0 && <section className="card jobs-card"><div className="row-title">Downloads</div>{jobs.map((j) => <JobRow key={j.id} j={j} />)}</section>}
           {err && <div className="note error">{err}</div>}

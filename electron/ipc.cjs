@@ -215,9 +215,10 @@ function loadStartModel() {
 function colibriArg(v, isFile = false) {
   const s = String(v || '');
   if (!s || s.startsWith('-')) throw new Error('Not a model.');
-  if (isFile && (!/^[A-Za-z]:\\.+\.gguf$/i.test(path.normalize(s)) || !fileaccess.localPath(s) || !fs.existsSync(s))) throw new Error('Choose a .gguf file on this PC.');
+  if (isFile) { const why = colibri.fileProblem(s); if (why) throw new Error(why.text); }
   return s;
 }
+
 
 /** True when a request comes from LMZH's own page (app://lmzh), never from anything else. */
 function fromApp(e) {
@@ -257,7 +258,34 @@ function wire() {
     if (!r.canceled && r.filePaths[0]) settings.update({ colibriFolder: r.filePaths[0] });
     return colibri.folder();
   });
-  ipcMain.handle('colibri:import', (_e, file) => colibri.importGguf(colibriArg(file, true)));
+  ipcMain.handle('colibri:import', async (_e, file) => {
+    const s = String(file || '');
+    if (!s || s.startsWith('-')) throw new Error('Not a model.');
+    const why = colibri.fileProblem(s);
+    if (why) return { code: -1, out: why.text, network: why.network };
+    const r = await colibri.importGguf(s);
+    // Every failure says something, even when Colibri printed nothing.
+    if (r.code !== 0 && !String(r.out || '').trim()) return { ...r, out: `Prepare did not finish (Colibri stopped with code ${r.code} and gave no reason). Check that the drive has free space and the file is complete, then try again.` };
+    return r;
+  });
+  // A Colibri model found in a network or shared folder: copied (with its split parts) into a folder on
+  // this PC that the user picks; that folder then becomes the Colibri folder and one of the model
+  // folders, so the copy can be prepared here and also shows on the Models page.
+  ipcMain.handle('colibri:copyLocal', async (e, file) => {
+    const s = String(file || '');
+    const known = colibri.models().find((m) => m.kind === 'gguf' && m.path === s);
+    if (!known) throw new Error('That file is not in the Colibri folder any more. Press Look again.');
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showOpenDialog(win, { title: 'Copy the model to a folder on this PC', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return { copied: false };
+    const dest = r.filePaths[0];
+    if (!fileaccess.localPath(path.join(dest, 'x.gguf'))) throw new Error('Choose a folder on a drive of this PC, not a network or shared folder.');
+    const out = await colibri.copyLocal(s, dest, (p) => { if (!win.isDestroyed()) win.webContents.send('colibri:copyProgress', p); });
+    settings.update({ colibriFolder: dest });
+    const folders = settings.get().modelFolders;
+    if (!folders.includes(dest)) settings.update({ modelFolders: [...folders, dest] });
+    return { copied: true, folder: dest, files: out };
+  });
   ipcMain.handle('colibri:tune', (_e, model, ctx) => colibri.tune(colibriArg(model), Number(ctx) || 8192));
   ipcMain.handle('colibri:plan', (_e, model, ctx) => colibri.plan(colibriArg(model), Number(ctx) || 8192));
   ipcMain.handle('colibri:start', async (_e, model, ctx) => { const m = colibriArg(model); await engine.unload(); return colibri.start(LOGS, m, Number(ctx) || 8192); });
@@ -346,7 +374,11 @@ function wire() {
   ipcMain.handle('discover:files', (_e, id) => discover.files(String(id || '')));
   ipcMain.handle('discover:download', (_e, repo, group, folder) => discover.download(String(repo || ''), group, String(folder || '')));
   ipcMain.handle('discover:cancel', (_e, id) => discover.cancel(id));
+  ipcMain.handle('discover:pause', (_e, id) => discover.pause(id));
+  ipcMain.handle('discover:resume', (_e, id) => discover.resume(id));
+  ipcMain.handle('discover:avatar', (_e, name) => require('./avatars.cjs').get(String(name || '')));
   ipcMain.handle('discover:jobs', () => discover.list());
+  discover.init();
   discover.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('discover:progress', job); });
   ipcMain.handle('helper:status', () => helper.status());
   ipcMain.handle('helper:set', (_e, on) => helper.set(on === true, LOGS));

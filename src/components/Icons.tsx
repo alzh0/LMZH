@@ -47,3 +47,5 @@ export const IconFolder = () => <svg {...base}><path d="M3.5 7.5a2 2 0 0 1 2-2h4
 export const IconBird = () => <svg {...base}><path d="M4 13c3-1 5-4 7-7 1 3 3 4 6 4l3-2-1 4c-1 4-5 7-10 7-2 0-4-1-5-2l3-1z" /><path d="M14.5 8.5h.01" /></svg>;
 export const IconBolt = () => <svg {...base} width={14} height={14}><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" /></svg>;
 export const IconCompass = () => <svg {...base}><circle cx="12" cy="12" r="8.5" /><path d="m15.5 8.5-2 5-5 2 2-5z" /></svg>;
+/** Report a problem: a small beetle, LMZH's own drawing. */
+export const IconBug = () => <svg {...base}><rect x="7.5" y="8" width="9" height="11.5" rx="4.5" /><path d="M9.5 8a2.5 2.5 0 0 1 5 0M12 11.5v8M7.5 12.5H4.5M16.5 12.5h3M7.8 16.5l-2.8 1.8M16.2 16.5l2.8 1.8M8 9.5 5.5 7.5M16 9.5l2.5-2" /></svg>;
