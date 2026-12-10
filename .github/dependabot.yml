@@ -1,0 +1,14 @@
+# Dependabot keeps the GitHub Actions in the workflows up to date: once a week it opens one pull request
+# that moves each pinned action to its newest release (a new full commit hash, with the version in a
+# comment). The Checks workflow runs on that pull request before it can be merged.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: Actions
