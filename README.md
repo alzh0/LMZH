@@ -133,7 +133,8 @@ can be used.
 
 ## Download
 
-Every file is on the [Releases](https://github.com/alzh0/LMZH/releases/latest) page.
+Every file is on the [Releases](https://github.com/alzh0/LMZH/releases/latest) page, built by GitHub
+from this repository (see the [code signing policy](#code-signing-policy)).
 
 | System | File | Notes |
 | :-- | :-- | :-- |
@@ -301,6 +302,18 @@ builds the Windows installer into `release/`.
   [open an issue](https://github.com/alzh0/LMZH/issues).
 - **Support LMZH.** LMZH is free, with no account, no subscription and nothing locked behind a payment.
   If it is useful to you, you will soon be able to sponsor its work on GitHub Sponsors.
+
+## Code signing policy
+
+Windows releases are built by GitHub Actions from this repository and will be signed through the SignPath
+Foundation (application pending). Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [alzh0](https://github.com/alzh0)
+- Approvers: [alzh0](https://github.com/alzh0)
+
+Privacy: this program will not transfer any information to other networked systems unless specifically
+requested by the user or the person installing or operating it. See the [Privacy Policy](https://lmzh.app/privacy).
 
 ## License and third-party notices
 
