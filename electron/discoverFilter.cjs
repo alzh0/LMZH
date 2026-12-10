@@ -130,4 +130,17 @@ function apiSort(sort) {
   return { likes: 'likes', newest: 'createdAt', updated: 'lastModified' }[sort] || 'downloads';
 }
 
-module.exports = { apply, apiSort, quantBits, repoMatches, versionMatches, isChatRepo, FAMILIES, OPEN_LICENSES };
+/**
+ * True when a .gguf in a model's repo is far too small to be that model on its own: a speed-up helper,
+ * a draft head, a patch or an old leftover (a 0.4 GB "Q8_0" next to a 27B model). Even 1.58-bit
+ * ternary models need about 0.2 bytes per weight, so anything under 0.12 bytes per weight of the repo's
+ * model is not the model. Also anything under a twentieth of the repo's biggest version (and under
+ * 2 GB), for repos whose weight count is not given.
+ */
+function tooSmallForModel(size, params, biggest) {
+  if (!(size > 0)) return true;
+  if (params > 0 && size < params * 0.12) return true;
+  return biggest > 0 && size < biggest / 20 && size < 2e9;
+}
+
+module.exports = { apply, apiSort, quantBits, repoMatches, versionMatches, isChatRepo, tooSmallForModel, FAMILIES, OPEN_LICENSES };

@@ -49,6 +49,8 @@ function OfflineNote({ onOpenSetting }: { onOpenSetting: () => void }) {
   );
 }
 
+const SAVE_KEY = 'lmzh.discover.saveTo';
+const OTHER = '::other-folder::'; // the "Choose another folder…" entry (never a real path)
 const ACTIVE = new Set<DownloadJob['state']>(['downloading', 'retrying', 'paused']);
 
 /** Seconds until `at`, counted down once a second. */
@@ -96,14 +98,17 @@ function JobRow({ j }: { j: DownloadJob }) {
 
 function GroupRow({ g, repo, gated, folder, busy, pick }: { g: HubGroup; repo: string; gated: boolean; folder: string; busy: boolean; pick?: string }) {
   const [err, setErr] = useState('');
+  // Too big for this PC (not even with system memory): still allowed, after a warning that it may not run.
+  const tooBig = g.fit?.level === 'no' && !g.fit?.needsSpill && !g.colibri;
   const [starting, setStarting] = useState(false); // a click is being handled: a second click does nothing
-  const start = async () => {
+  const [warn, setWarn] = useState(false); // "too big for this PC": asked once before it downloads
+  const start = async (sure = false) => {
     if (starting) return;
-    setErr(''); setStarting(true);
+    if (tooBig && !sure) { setWarn(true); return; }
+    setWarn(false); setErr(''); setStarting(true);
     try { await window.lmzh.discover.download(repo, g, folder); } catch (e) { setErr(cleanErr(e)); }
     setStarting(false);
   };
-  const tooBig = g.fit?.level === 'no' && !g.fit?.needsSpill && !g.colibri; // needing RAM is allowed: the switch can be turned on later
   return (
     <div className={`hub-group ${pick ? 'pick' : ''}`}>
       <div className="hub-group-main">
@@ -119,10 +124,21 @@ function GroupRow({ g, repo, gated, folder, busy, pick }: { g: HubGroup; repo: s
             : <FitBadge fit={g.fit} />}
           {!g.colibri && !pick && <MaxContextChip fit={g.fit} estimate />}
         </div>
-        <button className="btn" disabled={gated || busy || starting || !folder || tooBig} onClick={start}
-          title={!folder ? 'Choose a folder to save models in first (above the list)' : tooBig ? 'Too big for this PC' : busy ? 'A version of this model is downloading: wait for it to finish'
+        <button className="btn" disabled={gated || busy || starting || !folder} onClick={() => start()}
+          title={!folder ? 'Choose a folder to save models in first (above the list)' : busy ? 'A version of this model is downloading: wait for it to finish'
+            : tooBig ? 'Too big for this PC: you can still download it, after a warning'
             : gated ? 'This model asks you to accept its terms on Hugging Face first' : 'Download into your model folder'}>Download</button>
       </div>
+      {warn && (
+        <div className="note warn-note" role="alert">
+          <span>This version is too big for this PC ({gb(g.size)}). It may not load at all, or run very slowly and make the PC
+            hard to use while it does. Download it anyway?</span>
+          <span className="row-actions">
+            <button className="btn primary" onClick={() => start(true)}>Download anyway</button>
+            <button className="btn" onClick={() => setWarn(false)}>Cancel</button>
+          </span>
+        </div>
+      )}
       {err && <div className="note error">{err}</div>}
     </div>
   );
@@ -251,7 +267,31 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
   const ask = useRef(0);
   const ago = useAgo(res?.at ?? 0);
 
-  useEffect(() => { window.lmzh.modelFolders().then((f) => { setFolders(f); setFolder((x) => x || f[0] || ''); }); }, []);
+  // The folder downloads go to: the one chosen last time (kept on this PC), else the first model folder.
+  useEffect(() => {
+    window.lmzh.modelFolders().then((f) => {
+      setFolders(f);
+      const last = localStorage.getItem(SAVE_KEY) || '';
+      setFolder((x) => x || (f.includes(last) ? last : f[0] || ''));
+    });
+  }, []);
+  const chooseFolder = (f: string) => { setFolder(f); if (f) localStorage.setItem(SAVE_KEY, f); };
+  // A folder somewhere else: picked in Windows' folder box, it becomes one of the model folders and the one used.
+  const pickFolder = async () => {
+    const before = folders;
+    const after = await window.lmzh.addModelFolder();
+    setFolders(after);
+    const added = after.find((f) => !before.includes(f));
+    if (added) chooseFolder(added);
+    else if (!folder && after[0]) chooseFolder(after[0]);
+  };
+  const [network, setNetwork] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (!folder) { setNetwork(false); return; }
+    window.lmzh.discover.folderInfo(folder).then((i) => { if (live) setNetwork(i.network); }, () => {});
+    return () => { live = false; };
+  }, [folder]);
   useEffect(() => {
     window.lmzh.discover.jobs().then(setJobs);
     return window.lmzh.discover.onProgress((j) => setJobs((list) => [j, ...list.filter((x) => x.id !== j.id)]));
@@ -364,9 +404,18 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
                 {loading ? 'Asking Hugging Face…' : res ? `Refreshed ${ago} from Hugging Face · ${res.repos.length} of ${res.checked} models checked match` : ''}
               </span>
               <span className="discover-folder"><span className="row-sub">Save to</span>
-                <Select label="Save to folder" value={folder} onChange={setFolder}
-                  options={folders.length ? folders.map((f) => ({ value: f, label: f })) : [{ value: '', label: 'Add a model folder on the Models page first' }]} /></span>
+                <Select label="Save to folder" value={folder} onChange={(v) => (v === OTHER ? pickFolder() : chooseFolder(v))}
+                  options={[...(folders.length ? folders.map((f) => ({ value: f, label: f })) : [{ value: '', label: 'No folder yet' }]),
+                    { value: OTHER, label: 'Choose another folder…' }]} />
+                <button className="btn" onClick={pickFolder} title="Pick any folder on this PC for downloads">Change…</button></span>
             </div>
+            {network && (
+              <div className="note warn-note" role="note">
+                <span>This folder is on a network or shared drive. Downloads there are slower, models load slower, and Colibri cannot
+                  use models in it. A folder on this PC's own drive works best.</span>
+                <button className="btn" onClick={pickFolder}>Choose another folder</button>
+              </div>
+            )}
             {!folders.length && (
               <div className="note discover-nofolder" role="alert">
                 <span>Downloads need a folder to save models in. Choose one (it becomes one of your model folders), and the Download buttons turn on.</span>

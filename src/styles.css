@@ -1036,7 +1036,7 @@ button.side-section:hover { color: var(--text); }
 .report-preview { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .report-preview pre { margin: 0; flex: 1; min-height: 200px; max-height: 52vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px;
   padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); }
-.report-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid var(--border); }
+.report-foot { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; padding: 12px 20px 16px; border-top: 1px solid var(--border); }
 .report-way { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
 .report-way-title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .report-way-sub { font-size: 12.5px; color: var(--muted); }
@@ -1227,3 +1227,4 @@ textarea, input:not([type]), input[type="text"], input[type="search"] { unicode-
 .job-actions { display: inline-flex; gap: 6px; flex: none; }
 .job-row.retrying .row-sub, .job-row.paused .row-sub { color: var(--warn); }
 .meter.waiting > div { background: var(--warn); opacity: .7; }
+.warn-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; color: var(--text); border-color: color-mix(in srgb, var(--warn) 50%, transparent); }

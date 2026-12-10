@@ -58,3 +58,18 @@ test('Copy to this PC copies every part of a split model and never replaces a di
   await assert.rejects(colibri.copyLocal(path.join(from, 'm-00001-of-00002.gguf'), to), /does not replace/);
   fs.rmSync(from, { recursive: true, force: true }); fs.rmSync(to, { recursive: true, force: true });
 });
+
+test('Colibri is offered only for models it can really run (its importer\'s architecture list)', () => {
+  const { makeGguf } = require('./fixtures/make-gguf.cjs');
+  if (!colibri.installed()) return; // the public checks run without the bundled Colibri
+  for (const a of ['qwen35moe', 'qwen3moe', 'qwen4exp', 'deepseek4']) assert.ok(colibri.canImport(a), a);
+  for (const a of ['llama', 'gemma4', 'gpt-oss', 'mixtral', '']) assert.strictEqual(colibri.canImport(a), false, a || '(none)');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-arch-'));
+  const llama = makeGguf(path.join(dir, 'llama.gguf'), { 'general.architecture': 'llama' });
+  const why = colibri.fileProblem(llama);
+  assert.ok(why && why.unsupported, 'a llama GGUF is refused with its reason');
+  assert.match(why.text, /design \(llama\)/);
+  const qwen = makeGguf(path.join(dir, 'qwen.gguf'), { 'general.architecture': 'qwen3moe' });
+  assert.strictEqual(colibri.fileProblem(qwen), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

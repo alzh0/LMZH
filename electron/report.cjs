@@ -12,6 +12,10 @@ const paths = require('./paths.cjs');
 
 const ISSUES = 'https://github.com/alzh0/LMZH/issues/new';
 const URL_LIMIT = 6000; // longer reports are pasted from the clipboard instead of going in the link
+// By email, for people without a GitHub account: LMZH's contact address (the same one the Privacy Policy
+// names). Email apps take only short mailto: links, so a longer report goes through the clipboard.
+const EMAIL = 'privacy@lmzh.app';
+const MAIL_LIMIT = 1500;
 
 /** Hides this PC's own paths: the home folder, the user name and the model folders. */
 function redact(text) {
@@ -137,4 +141,27 @@ async function github(text, title, withShot, dryRun = false) {
   return { ok: true, copied: !short, picture, url };
 }
 
-module.exports = { facts, compose, snapshot, copy, save, github, redact };
+/**
+ * Opens the user's own email app with a new message to LMZH holding the report (or, when it is long, a
+ * line saying to paste it: the report is then in the clipboard). LMZH sends nothing itself: the user
+ * checks the message in their email app and presses Send. Works with Internet access off (the email app
+ * sends it whenever it is online). A picture of the window is saved to a file for the user to attach.
+ */
+async function email(text, title, withShot, dryRun = false) {
+  const subject = `LMZH problem report: ${String(title || 'Problem report').slice(0, 100)}`;
+  const body = String(text);
+  const short = body.length <= MAIL_LIMIT;
+  if (!short) await clipboard.writeText(body);
+  let picture = '';
+  if (withShot && shot) { picture = path.join(app.getPath('temp'), 'LMZH screenshot for report.png'); fs.writeFileSync(picture, shot); }
+  // mailto: wants %20 for spaces, not URLSearchParams' "+".
+  const enc = (v) => encodeURIComponent(v).replace(/%0A/g, '%0D%0A');
+  const url = `mailto:${EMAIL}?subject=${enc(subject)}&body=${enc(short ? body : 'The report is in your clipboard: paste it here (Ctrl+V).')}`;
+  if (!dryRun) {
+    await shell.openExternal(url);
+    if (picture) shell.showItemInFolder(picture);
+  }
+  return { ok: true, copied: !short, picture, url, to: EMAIL };
+}
+
+module.exports = { facts, compose, snapshot, copy, save, github, email, redact, EMAIL };

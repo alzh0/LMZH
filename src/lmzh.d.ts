@@ -178,7 +178,7 @@ export type Prefs = { name: string; preferences: string; style: string; styles: 
   /** Tell models the user may misspell words, so they read "kideny" as kidney (on by default). */ typoHelp: boolean;
   /** The order of the sidebar's places, and the ones hidden. */ sidebar: SidebarLayout };
 
-export type ColibriModel = { kind: 'model' | 'gguf'; name: string; path: string };
+export type ColibriModel = { kind: 'model' | 'gguf'; name: string; path: string; /** A GGUF's architecture, and whether Colibri can import it (absent when unknown). */ arch?: string; supported?: boolean };
 export type ColibriInfo = { installed: boolean; version: string; folder: string; models: ColibriModel[] };
 
 export type GpuMemory = { name: string; usedMB: number; totalMB: number } | null;
@@ -239,6 +239,8 @@ declare global {
         copy: (text: string) => Promise<{ ok: boolean }>;
         save: (text: string, withShot: boolean, toFile?: string) => Promise<{ ok: boolean; file?: string; picture?: string }>;
         github: (text: string, title: string, withShot: boolean) => Promise<{ ok: boolean; offline?: boolean; copied?: boolean; picture?: string; url?: string }>;
+        /** Opens the user's email app with the report to LMZH (no GitHub account needed); the user presses Send there. */
+        email: (text: string, title: string, withShot: boolean) => Promise<{ ok: boolean; copied?: boolean; picture?: string; url?: string; to?: string }>;
       };
       /** Several models at once: extra models kept loaded alongside the main one (choosing one swaps at once). */
       slots: {
@@ -298,6 +300,8 @@ declare global {
         jobs: () => Promise<DownloadJob[]>;
         /** The maker's picture as a data: URL ('' when there is none); fetched only with Internet access on, then kept on this PC. */
         avatar: (name: string) => Promise<string>;
+        /** Whether one of the model folders is on a network or shared drive. */
+        folderInfo: (folder: string) => Promise<{ network: boolean }>;
         onProgress: (fn: (job: DownloadJob) => void) => () => void;
       };
       /** The built-in helper AI (on by default): titles, auto switch judging, explanations. */
@@ -343,7 +347,7 @@ declare global {
         info: () => Promise<ColibriInfo>;
         pickFolder: () => Promise<string>;
         /** `network`: the file is in a network or shared folder, which Colibri cannot use (copyLocal can copy it). */
-        importGguf: (file: string) => Promise<{ code: number; out: string; network?: boolean }>;
+        importGguf: (file: string) => Promise<{ code: number; out: string; network?: boolean; unsupported?: boolean }>;
         /** Copies a model found in a network or shared folder to a folder on this PC the user picks. */
         copyLocal: (file: string) => Promise<{ copied: boolean; folder?: string; files?: string[] }>;
         onCopyProgress: (fn: (p: { done: number; total: number }) => void) => () => void;

@@ -110,7 +110,7 @@ async function query(opts = {}) {
 const SPLIT = /-(\d{5})-of-(\d{5})\.gguf$/i;
 // Not models on their own: picture add-ons (mmproj), LoRA adapters, draft and MTP heads, speed-up
 // helpers made for one model (DFlash, DSpark, LiliCorr, EAGLE-3), imatrix data.
-const ADDON = /mmproj|lora|adapter|^mtp-|[-_]mtp[-_.]|draft|dflash|dspark|lilicorr|eagle-?3|imatrix/i;
+const ADDON = /mmproj|lora|adapter|^mtp-|[-_]mtp[-_.]|draft|dflash|dspark|lilicorr|eagle-?3|imatrix|(^|[-_.])patch/i;
 const QUANT = /(UD-)?(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?)/i;
 
 /** "30B-A3B" style names mark mixture-of-experts models (total and active size). */
@@ -121,6 +121,11 @@ function moeInfo(...names) {
   }
   return names.some((n) => /\bmoe\b|mixtral/i.test(String(n))) ? { layers: 0, experts: 64, expertsUsed: 8, sizeLabel: '' } : null;
 }
+
+// Colibri's architectures without routed experts (dense models): Colibri is no help for those.
+const DENSE_ARCHES = new Set(['qwen35', 'qwen3']);
+/** True when the Colibri that ships with LMZH can import a GGUF of this architecture. */
+function colibriRuns(arch) { return require('./colibri.cjs').canImport(arch); }
 
 /**
  * The usable files of model `id`, grouped: one entry per model version (a split model's parts
@@ -159,12 +164,21 @@ async function files(id) {
     ? { ...(moe || {}), layers: 1, kvHeads: 1, keyLength: perToken / 4, valueLength: perToken / 4, trainedContext: Number(m.gguf?.context_length) || 0, estimatedKv: true }
     : moe;
   const cardMB = hw.gpu?.totalMB || 0;
-  const bigLimit = (cardMB + hw.ram.totalMB) * 1048576 - 8 * 1024 ** 3; // card + memory, minus room for Windows
+  // Card + memory, minus room for Windows; never under 30 GB, so a small PC (or a virtual machine with little
+  // memory) is never offered Colibri for an ordinary model: Colibri is for giants.
+  const bigLimit = Math.max(30 * 1024 ** 3, (cardMB + hw.ram.totalMB) * 1048576 - 8 * 1024 ** 3);
+  // Files far too small to be this model on its own (drafts, patches, old heads) go with the add-ons.
+  const biggest = Math.max(0, ...[...groups.values()].filter((g) => g.kind === 'model').map((g) => g.size));
+  for (const g of groups.values()) if (g.kind === 'model' && filter.tooSmallForModel(g.size, Number(m.gguf?.total) || 0, biggest)) g.kind = 'addon';
   const out = [...groups.values()].map((g) => {
     g.files.sort((a, b) => a.name.localeCompare(b.name));
     if (g.kind === 'addon') return g;
     const fit = willfit.estimate(g.size, info, { context: 16384, kvCache: 'f16' }, hw, freeMB, 0, 1, settings.get().spill === true);
-    const colibri = !!moe && g.size > bigLimit; // a giant mixture of experts: Colibri can still run it
+    // A giant mixture of experts that Colibri can really run: Colibri is here and its importer knows the model's
+    // architecture (the GGUF's general.architecture, as Hugging Face reads it).
+    // (A mixture of experts by its name, or by an architecture Colibri knows to have routed experts.)
+    const arch = String(m.gguf?.architecture || '');
+    const colibri = g.size > bigLimit && colibriRuns(arch) && (!!moe || !DENSE_ARCHES.has(arch));
     return { ...g, fit, colibri, moe: !!moe };
   }).sort((a, b) => (a.kind === b.kind ? a.size - b.size : a.kind === 'model' ? -1 : 1));
   return {
@@ -438,7 +452,7 @@ function cancel(id) {
 }
 
 module.exports = {
-  search, query, files, download, cancel, pause, resume, wakeAll, init, stopAll, moeInfo,
+  search, query, files, download, cancel, pause, resume, wakeAll, init, stopAll, moeInfo, colibriRuns,
   list: () => [...jobs.values()].map(view),
   onProgress: (fn) => { emit = fn; },
 };

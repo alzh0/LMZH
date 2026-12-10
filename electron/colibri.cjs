@@ -69,6 +69,23 @@ function coli(args, limitMs) {
   });
 }
 
+// The architectures Colibri can import, read once from its own importer's table (ARCHES in
+// tools/gguf_import.py), so the list follows the Colibri that ships with LMZH.
+let archList = null;
+function arches() {
+  if (archList) return archList;
+  archList = new Set();
+  try {
+    if (!installed()) return archList;
+    const src = fs.readFileSync(path.join(DIR, 'tools', 'gguf_import.py'), 'utf8');
+    const table = /^ARCHES\s*=\s*\{([^}]*)\}/m.exec(src);
+    if (table) for (const a of table[1].matchAll(/"([\w.-]+)"\s*:/g)) archList.add(a[1].toLowerCase());
+  } catch { /* unreadable: nothing is offered for Colibri */ }
+  return archList;
+}
+/** True when Colibri can import a GGUF of this architecture (general.architecture). */
+const canImport = (arch) => !!arch && arches().has(String(arch).toLowerCase());
+
 /**
  * The models in the Colibri folder: model directories (`*.colibri`, made by `coli import`)
  * and GGUF first parts not imported yet. Read only.
@@ -87,7 +104,15 @@ function models() {
       else if (e.isFile() && /\.gguf$/i.test(e.name) && !/mmproj|^mtp-/i.test(e.name)
         && (!/-\d{5}-of-\d{5}\.gguf$/i.test(e.name) || /-00001-of-\d{5}\.gguf$/i.test(e.name))) {
         const base = e.name.replace(/(-00001-of-\d{5})?\.gguf$/i, '');
-        out.push({ kind: 'gguf', name: base, path: full });
+        const entry = { kind: 'gguf', name: base, path: full };
+        // Its architecture, read from the file's header (only on this PC's own drives): Colibri runs only some.
+        try {
+          if (require('./fileaccess.cjs').localPath(full)) {
+            const arch = String(require('./gguf.cjs').readGguf(full).values['general.architecture'] || '');
+            if (arch) { entry.arch = arch; entry.supported = canImport(arch); }
+          }
+        } catch { /* not readable: Prepare says why */ }
+        out.push(entry);
       }
     }
   };
@@ -103,6 +128,10 @@ async function importGguf(file) {
   if (fs.existsSync(mtp)) args.push('--mtp', mtp);
   return coli(args, IMPORT_LIMIT_MS);
 }
+
+const unsupportedText = (arch) => `Colibri cannot run this model: its design (${arch}) is not one Colibri knows. Colibri runs `
+  + 'giant mixture-of-experts models such as Qwen 3.5 and 3.8 MoE, Qwen3-Coder, DeepSeek V4, GLM 5, MiMo and OLMoE. '
+  + 'Open it on the Models page instead.';
 
 /**
  * Why Colibri cannot prepare `file`, in plain words (null when it can). A file in a network or
@@ -121,6 +150,9 @@ function fileProblem(file) {
   }
   if (!/^[A-Za-z]:\\.+\.gguf$/i.test(s)) return { text: 'Choose a .gguf file on a drive of this PC.', network: false };
   if (!fs.existsSync(s)) return { text: 'That file is no longer there. Press Look again.', network: false };
+  let arch = '';
+  try { arch = String(require('./gguf.cjs').readGguf(s).values['general.architecture'] || ''); } catch { /* Colibri gives its own reason */ }
+  if (arch && !canImport(arch)) return { network: false, unsupported: true, text: unsupportedText(arch) };
   return null;
 }
 
@@ -311,7 +343,7 @@ async function start(logDir, model, ctx = 8192) {
 }
 
 module.exports = {
-  installed, version, folder, models, importGguf, copyLocal, fileProblem, plan, tune, start, stop, memoryNeed, reasonFromLog,
+  installed, version, folder, models, importGguf, copyLocal, fileProblem, canImport, plan, tune, start, stop, memoryNeed, reasonFromLog,
   active: () => state.status !== 'idle',
   status: () => state,
   onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },

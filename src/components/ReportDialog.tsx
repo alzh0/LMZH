@@ -48,6 +48,11 @@ export function ReportDialog({ chatId, onClose, onPrivacy }: Props) {
     if (r.ok) setDone(`Opened a new GitHub issue in your browser.${r.copied ? ' The report was long, so it is in your clipboard: paste it there.' : ''}${r.picture ? ' Drag the picture from the folder that opened into the issue.' : ''}`);
   };
 
+  const email = async () => {
+    const r = await window.lmzh.report.email(text, title, withShot && !!shot);
+    if (r.ok) setDone(`Opened a new email to ${r.to} in your email app. Check it there and press Send.${r.copied ? ' The report was long, so it is in your clipboard: paste it into the email.' : ''}${r.picture ? ' Attach the picture from the folder that opened.' : ''}`);
+  };
+
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="report-modal" role="dialog" aria-modal="true" aria-label="Report a problem">
@@ -94,6 +99,13 @@ export function ReportDialog({ chatId, onClose, onPrivacy }: Props) {
               : <div className="report-way-sub">Internet access is off. Turn it on in Settings <button className="link-btn" onClick={() => { onClose(); onPrivacy(); }}>here</button>, or use Copy or save.</div>}
             <div className="report-way-btns">
               <button className="btn primary" disabled={!ready || !net.on} onClick={github}>Send on GitHub</button>
+            </div>
+          </div>
+          <div className="report-way">
+            <div className="report-way-title">Send by email <span className="way-tag offline">no account needed</span></div>
+            <div className="report-way-sub">Opens your own email app with this report to LMZH. You check it there and press Send. Your email address is used only to answer you (see the Privacy Policy).</div>
+            <div className="report-way-btns">
+              <button className="btn" disabled={!ready} onClick={email}>Send by email</button>
             </div>
           </div>
         </footer>

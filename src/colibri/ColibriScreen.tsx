@@ -85,10 +85,11 @@ function ModelRow({ m, engine, ctx, onChanged, onModels }: { m: ColibriModel; en
       <div className="model-main">
         <div className="model-name"><span className="title">{m.name}</span></div>
         <div className="chips">
-          <span className="chip">{m.kind === 'model' ? 'Ready for Colibri' : 'GGUF, not prepared yet'}</span>
+          <span className={`chip ${m.supported === false ? 'warn' : ''}`}>{m.kind === 'model' ? 'Ready for Colibri' : m.supported === false ? 'Colibri cannot run this one' : 'GGUF, not prepared yet'}</span>
         </div>
         <div className="model-actions">
-          {m.kind === 'gguf' && <button className="btn primary" disabled={!!busy} onClick={doImport}>Prepare</button>}
+          {m.kind === 'gguf' && m.supported !== false && <button className="btn primary" disabled={!!busy} onClick={doImport}>Prepare</button>}
+          {m.kind === 'gguf' && m.supported === false && onModels && <button className="btn" onClick={onModels}>Open the Models page</button>}
           {m.kind === 'model' && <button className="btn" disabled={!!busy} onClick={doPlan}>Plan</button>}
           {m.kind === 'model' && !running && <button className="btn" disabled={!!busy} onClick={doTune} title="Measure and save the fastest safe settings for this PC">Tune</button>}
           {m.kind === 'model' && (ready || loading
@@ -97,6 +98,9 @@ function ModelRow({ m, engine, ctx, onChanged, onModels }: { m: ColibriModel; en
         </div>
       </div>
       <div className="model-path" title={m.path}>{m.path}</div>
+      {m.kind === 'gguf' && m.supported === false && (
+        <div className="note">Colibri cannot run this model: its design ({m.arch}) is not one Colibri knows. Colibri runs giant mixture-of-experts models such as Qwen 3.5 and 3.8 MoE, Qwen3-Coder, DeepSeek V4, GLM 5, MiMo and OLMoE. Open it on the Models page instead.</div>
+      )}
       {busy && <div className="note">{busy}</div>}
       {loading && <div className="note">Starting Colibri: mapping the model and warming the expert cache. A giant model can take a few minutes.</div>}
       {ready && <div className="note plan-note">Running. Open a new chat to talk to it.</div>}

@@ -82,3 +82,14 @@ test('Hugging Face does the sorts it knows; quant names read right', () => {
   assert.strictEqual(apiSort('fastest'), 'downloads');
   assert.deepStrictEqual(['Q4_K_M', 'IQ3_XXS', 'UD-Q5_K_XL', 'BF16', 'MXFP4_MOE', 'Q8_0'].map(quantBits), [4, 3, 5, 16, 4, 8]);
 });
+
+test('files far too small to be the model (drafts, patches, old heads) are not listed as versions', () => {
+  const { tooSmallForModel } = require('../electron/discoverFilter.cjs');
+  const B = 1e9;
+  assert.strictEqual(tooSmallForModel(0.4 * B, 27 * B, 30 * B), true, 'a 0.4 GB file next to a 27B model');
+  assert.strictEqual(tooSmallForModel(0.6 * B, 27 * B, 30 * B), true);
+  assert.strictEqual(tooSmallForModel(6 * B, 27 * B, 30 * B), false, 'IQ1_S of a 27B is a real version');
+  assert.strictEqual(tooSmallForModel(0.5 * B, 0.8 * B, 1.6 * B), false, 'a small model is still a model');
+  assert.strictEqual(tooSmallForModel(0.3 * B, 0, 20 * B), true, 'no weight count: under a twentieth of the biggest');
+  assert.strictEqual(tooSmallForModel(3 * B, 0, 20 * B), false);
+});

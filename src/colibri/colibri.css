@@ -8,3 +8,4 @@
 .colibri-page .card .row-sub { line-height: 1.55; }
 .colibri-network { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
 .colibri-network .row-sub { color: var(--muted); }
+.colibri-page .chip.warn { color: var(--warn); }

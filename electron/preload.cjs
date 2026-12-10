@@ -45,7 +45,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   },
   report: {
     snapshot: ask('report:snapshot'), compose: ask('report:compose'), copy: ask('report:copy'),
-    save: ask('report:save'), github: ask('report:github'),
+    save: ask('report:save'), github: ask('report:github'), email: ask('report:email'),
   },
   engines: {
     status: ask('engines:status'), set: ask('engines:set'), download: ask('engines:download'),
@@ -68,7 +68,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   discover: {
     search: ask('discover:search'), query: ask('discover:query'), files: ask('discover:files'), download: ask('discover:download'),
     cancel: ask('discover:cancel'), pause: ask('discover:pause'), resume: ask('discover:resume'), jobs: ask('discover:jobs'),
-    avatar: ask('discover:avatar'),
+    avatar: ask('discover:avatar'), folderInfo: ask('discover:folderInfo'),
     onProgress: (fn) => {
       const h = (_e, job) => fn(job);
       ipcRenderer.on('discover:progress', h);

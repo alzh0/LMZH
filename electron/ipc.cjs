@@ -262,7 +262,7 @@ function wire() {
     const s = String(file || '');
     if (!s || s.startsWith('-')) throw new Error('Not a model.');
     const why = colibri.fileProblem(s);
-    if (why) return { code: -1, out: why.text, network: why.network };
+    if (why) return { code: -1, out: why.text, network: why.network, unsupported: !!why.unsupported };
     const r = await colibri.importGguf(s);
     // Every failure says something, even when Colibri printed nothing.
     if (r.code !== 0 && !String(r.out || '').trim()) return { ...r, out: `Prepare did not finish (Colibri stopped with code ${r.code} and gave no reason). Check that the drive has free space and the file is complete, then try again.` };
@@ -324,6 +324,7 @@ function wire() {
   ipcMain.handle('report:copy', (_e, text) => report.copy(text));
   ipcMain.handle('report:save', (e, text, withShot, toFile) => report.save(BrowserWindow.fromWebContents(e.sender), text, withShot === true, toFile));
   ipcMain.handle('report:github', (_e, text, title, withShot) => report.github(text, title, withShot === true, !!process.env.LMZH_SELFTEST));
+  ipcMain.handle('report:email', (_e, text, title, withShot) => report.email(text, title, withShot === true, !!process.env.LMZH_SELFTEST));
   // The LMZH Hub (ready, switched off until its repository is public).
   ipcMain.handle('skills:files', (_e, id) => skills.files(String(id)));
   ipcMain.handle('skills:fileText', (_e, id, rel) => skills.fileText(String(id), String(rel)));
@@ -376,6 +377,12 @@ function wire() {
   ipcMain.handle('discover:cancel', (_e, id) => discover.cancel(id));
   ipcMain.handle('discover:pause', (_e, id) => discover.pause(id));
   ipcMain.handle('discover:resume', (_e, id) => discover.resume(id));
+  // Whether a model folder is on a network or shared drive (a warning in Discover; only the user's own folders).
+  ipcMain.handle('discover:folderInfo', (_e, folder) => {
+    const f = String(folder || '');
+    if (!settings.get().modelFolders.includes(f)) return { network: false };
+    return { network: f.startsWith('\\') || !fileaccess.localPath(path.join(f, 'x.gguf')) };
+  });
   ipcMain.handle('discover:avatar', (_e, name) => require('./avatars.cjs').get(String(name || '')));
   ipcMain.handle('discover:jobs', () => discover.list());
   discover.init();
