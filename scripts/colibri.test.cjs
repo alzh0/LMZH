@@ -37,6 +37,7 @@ test('Prepare says why a file cannot be used: a network or shared folder, a miss
   assert.match(share.text, /network or shared folder/);
   assert.match(share.text, /\\\\nas\\share\)/, 'names the share');
   assert.strictEqual(colibri.fileProblem('C:\\notes.txt').text, 'Choose a .gguf file.');
+  if (process.platform !== 'win32') return; // Colibri runs on Windows: the rest uses drive-letter paths
   assert.match(colibri.fileProblem(path.join(os.tmpdir(), 'lmzh-none', 'x.gguf')).text, /no longer there/);
   const f = path.join(os.tmpdir(), `lmzh-prep-${process.pid}.gguf`);
   fs.writeFileSync(f, 'GGUF');
