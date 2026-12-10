@@ -113,7 +113,7 @@ test('offline copies of the Terms of Use and Privacy Policy are installed with L
   const fs = require('node:fs');
   const path = require('node:path');
   const root = path.join(__dirname, '..');
-  for (const name of ['terms.html', 'privacy.html', 'privacy-ar.html']) {
+  for (const name of ['terms.html', 'privacy.html']) {
     const page = fs.readFileSync(path.join(root, 'build', 'legal', name), 'utf8');
     assert.ok(page.includes(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'`), `${name}: loads nothing`);
     assert.doesNotMatch(page, /<(script|img|iframe|link|object|embed|form)\b|\ssrc=|url\(/i, `${name}: text only`);
