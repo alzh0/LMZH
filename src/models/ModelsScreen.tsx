@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { EngineState, LoadSettings, MemoryPlan, ModelEntry } from '../lmzh';
+import type { EngineState, LoadSettings, MemoryPlan, ModelEntry, SpeedHelper } from '../lmzh';
 import type { ModelsApi } from './useModels';
 import { useGpu } from './useGpu';
 import { gb, gbFromMB, splitEstimate } from './vram';
@@ -125,7 +125,8 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB, extras }: { m: ModelEntr
           {m.info?.sizeLabel && <span className="chip">{m.info.sizeLabel}</span>}
           {m.quant && <span className="chip">{m.quant}</span>}
           {moe && <span className="chip" title="Mixture of experts: only a few experts work on each word">MoE</span>}
-          {L.draft && <span className="chip draft-chip" data-tip={`Draft model: ${api.models.find((x) => x.file === L.draft)?.name ?? ''}`} data-tip-pos="below-end">Draft</span>}
+          {L.draft && <span className="chip draft-chip" data-tip={`Draft model: ${draftName(m, L.draft)}`} data-tip-pos="below-end">Draft</span>}
+          {m.unsupported && <span className="chip warn-chip" data-tip={m.unsupported} data-tip-pos="below-end">Format not supported yet</span>}
           {m.vision && <span className="chip vision-chip" data-tip={`Sees pictures: its picture add-on (${m.vision.split(/[\\/]/).pop()}) is in the same folder`} data-tip-pos="below-end">Sees pictures</span>}
           <span className="chip plain">{gb(m.size)}</span>
           <FitBadge fit={m.fit} />
@@ -151,10 +152,11 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB, extras }: { m: ModelEntr
       </div>
       <div className="model-path" title={m.file}>{m.file}</div>
       {!L.draft && (m.drafts?.length ?? 0) > 0 && !open && (
-        <div className="note draft-tip">A draft model can make it write faster: {api.models.find((x) => x.file === m.drafts![0])?.name}. <button className="link-btn" onClick={() => set({ draft: m.drafts![0] })}>Use it</button></div>
+        <div className="note draft-tip">{m.draftInfo?.[0]?.type && m.draftInfo[0].type !== 'draft-simple' ? 'A speed-up helper made for this model can make it write faster' : 'A draft model can make it write faster'}: {draftName(m, m.drafts![0])}. <button className="link-btn" onClick={() => set({ draft: m.drafts![0] })}>Use it</button></div>
       )}
       {extra && <div className="note extra-note">{extra.status === 'loading' ? 'Loading alongside the model in use…' : extra.status === 'ready' ? `Loaded alongside the model in use${extra.context ? ` (context ${extra.context})` : ''}. The local server answers with it when asked by name.` : extra.error}</div>}
       {extraErr && <div className="note error" role="alert">{extraErr}</div>}
+      {m.unsupported && !failed && <div className="note warn unsupported-note">{m.unsupported}</div>}
       {failed && !engine.needsSpill && <div className="note error" role="alert">{engine.error}</div>}
       {failed && engine.needsSpill && <SpillOffer onChanged={() => { api.refresh(); window.lmzh.loadModel(m.file); }} text={engine.error} />}
       {!isThis && m.fit?.needsSpill && <SpillOffer onChanged={api.refresh} text="Too big for your graphics memory alone." />}
@@ -200,7 +202,7 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB, extras }: { m: ModelEntr
             <div className="setting" id={`draft-${m.file}`}>
               <span className="setting-name">Draft model <span className="faint">a small model of the same family guesses ahead; this one checks the guesses. The same answers, often 1.5 to 2 times faster, using a little more graphics memory</span></span>
               <Select label="Draft model" value={L.draft ?? ''} onChange={(v) => set({ draft: v })}
-                options={[{ value: '', label: 'None' }, ...(m.drafts ?? []).map((f) => ({ value: f, label: api.models.find((x) => x.file === f)?.name ?? f.split(/[\\/]/).pop() ?? f }))]} />
+                options={[{ value: '', label: 'None' }, ...(m.drafts ?? []).map((f) => ({ value: f, label: draftName(m, f) }))]} />
             </div>
           )}
           <div className="setting">
@@ -226,6 +228,37 @@ function ModelRow({ m, engine, api, totalMB, freeRamMB, extras }: { m: ModelEntr
   );
 }
 
+/** A draft's name for the model's Draft model list: its own name, else its file name. */
+function draftName(m: ModelEntry, file: string) {
+  return m.draftInfo?.find((d) => d.file === file)?.name ?? file.split(/[\\/]/).pop() ?? file;
+}
+
+/**
+ * Speed-up helpers found in the model folders (DFlash, EAGLE-3 drafts). They are not chat models, so
+ * they are listed here instead of with the models, with the model each one speeds up.
+ */
+function HelpersCard({ models }: { models: ModelEntry[] }) {
+  const [helpers, setHelpers] = useState<SpeedHelper[]>([]);
+  useEffect(() => { window.lmzh.listHelpers().then(setHelpers).catch(() => setHelpers([])); }, [models]);
+  if (!helpers.length) return null;
+  return (
+    <>
+      <h3 className="sub-head">Speed-up helpers</h3>
+      <section className="card helpers-card">
+        <div className="row"><div className="row-sub">These files are drafts made for one model each (speculative decoding). They are not chat models: choose one as the Draft model of the model it was made for.</div></div>
+        {helpers.map((h) => (
+          <div className="row" key={h.file}>
+            <div>
+              <div className="row-title">{h.name} <span className="faint">{gb(h.size)}</span></div>
+              <div className="row-sub">{h.for.length ? `Speeds up ${h.for.join(', ')}` : 'The model it was made for is not in your model folders. Add that model to use this helper.'}</div>
+            </div>
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+
 export function ModelsScreen({ engine, api, onPrivacy }: { engine: EngineState; api: ModelsApi; onPrivacy?: () => void }) {
   const extras = useExtras();
   const mem = useGpu();
@@ -248,6 +281,8 @@ export function ModelsScreen({ engine, api, onPrivacy }: { engine: EngineState; 
           : <div className="empty-state"><strong>No models found yet</strong>Add the folder where you keep your models below. {MODEL_FILES_NOTE}</div>)}
         {api.models.map((m) => <ModelRow key={m.file} m={m} engine={engine} api={api} totalMB={mem?.totalMB ?? 0} freeRamMB={ram?.freeMB ?? 0} extras={extras} />)}
       </section>
+
+      <HelpersCard models={api.models} />
 
       <h3 className="sub-head">Model folders</h3>
       <section className="card">

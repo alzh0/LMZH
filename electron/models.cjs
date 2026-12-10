@@ -33,7 +33,8 @@ function splitTotal(first) {
 
 function quantOf(fileName) {
   fileName = fileName.replace(SPLIT, '.gguf'); // "Q4_K_M-00001-of-00003.gguf" is a Q4_K_M model
-  const m = fileName.match(/(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\.gguf$)/i);
+  // IQ4_XS, and the ternary TQ1_0 / PQ2_0 / PTQ1_0 when the letters start a word.
+  const m = fileName.match(/((?<![a-z])(?:PT|P|T|I)Q\d(?:_[A-Z0-9]+)*|Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32)(?=\.gguf$)/i);
   return m ? m[1].toUpperCase() : '';
 }
 
@@ -42,7 +43,7 @@ function details(file) {
   const hit = cache.get(file);
   if (hit && hit.mtimeMs === st.mtimeMs) return { size: st.size, info: hit.info };
   let info = null;
-  try { info = modelInfo(readGguf(file).values); } catch { /* unreadable: listed without details */ }
+  try { const g = readGguf(file); info = modelInfo(g.values, g.tensorTypes); } catch { /* unreadable: listed without details */ }
   cache.set(file, { mtimeMs: st.mtimeMs, info });
   return { size: st.size, info };
 }

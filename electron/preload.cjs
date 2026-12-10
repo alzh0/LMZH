@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('lmzh', {
     return () => ipcRenderer.removeListener('engine:update', h);
   },
   listModels: ask('models:list'),
+  listHelpers: ask('models:helpers'),
   setModelLoad: ask('models:setLoad'),
   modelFolders: ask('models:folders'),
   addModelFolder: ask('models:addFolder'),

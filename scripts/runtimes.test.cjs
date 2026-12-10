@@ -15,8 +15,10 @@ const fake = {
   uv: { dir: 'C:\\L\\bin\\uv', exe: 'C:\\L\\bin\\uv\\uv.exe', uvx: 'C:\\L\\bin\\uv\\uvx.exe' },
 };
 const DIRS = `${fake.node.dir};${fake.python.dir};${fake.uv.dir}`;
+// The PATH checks use Windows paths and ";" between entries, as LMZH builds them on Windows.
+const WIN = { skip: process.platform !== 'win32' && 'Windows paths' };
 
-test('node, npx, npm, python, python3, py, uv and uvx run with LMZH\'s own programs', () => {
+test('node, npx, npm, python, python3, py, uv and uvx run with LMZH\'s own programs', WIN, () => {
   const env = { Path: 'C:\\Windows', OTHER: '1' };
   let p = rt.plan({ command: 'npx', args: ['-y', 'some-server'] }, env, fake);
   assert.deepStrictEqual([p.command, p.args, p.runtime, p.kind], [fake.node.exe, [fake.node.npx, '-y', 'some-server'], 'lmzh', 'node']);
@@ -72,7 +74,7 @@ test('"Use my PC\'s own Node/Python", a full path, another program or a missing 
   assert.strictEqual(p.runtime, 'own', 'no Python shipped (Linux): the PC\'s own');
 });
 
-test('one PATH entry, whatever its spelling', () => {
+test('one PATH entry, whatever its spelling', WIN, () => {
   const p = rt.plan({ command: 'node', args: [] }, { PATH: 'C:\\A', path: 'C:\\B' }, fake);
   assert.deepStrictEqual(Object.keys(p.env).filter((k) => k.toLowerCase() === 'path'), ['Path']);
   assert.strictEqual(p.env.Path, `${DIRS};C:\\A`, 'the first spelling found is kept');

@@ -41,9 +41,15 @@ export type LoadSettings = {
   draft?: string;
 };
 
+export type DraftInfo = { file: string; name: string; type: string };
+/** A speed-up helper (DFlash, EAGLE-3): made for one model, it only runs beside it as its draft. */
+export type SpeedHelper = { file: string; name: string; size: number; type: string; /** The models in the folders it can speed up. */ for: string[] };
+
 export type ModelEntry = {
   file: string; folder: string; size: number; quant: string; name: string;
-  info: ModelInfo | null; load: LoadSettings; fit?: FitVerdict; tools?: ToolsRating; /** Models that can draft for it (same vocabulary, much smaller). */ drafts?: string[]; /** Its picture add-on (mmproj), when there is one. */ vision?: string;
+  info: ModelInfo | null; load: LoadSettings; fit?: FitVerdict; tools?: ToolsRating; /** Models that can draft for it (same vocabulary, much smaller), its own speed-up helpers first. */ drafts?: string[];
+  /** The same drafts with their names and kind ('draft-simple', or a speed-up helper such as 'draft-dflash'). */ draftInfo?: DraftInfo[];
+  /** Why it cannot load: a format the engine does not support yet (absent when it can). */ unsupported?: string; /** Its picture add-on (mmproj), when there is one. */ vision?: string;
 };
 
 /** How well a model can use skills and tools: from its chat template and size. */
@@ -185,6 +191,7 @@ declare global {
       ensureStopped: (wrote?: boolean) => Promise<{ stopped: boolean; checked?: boolean; restarted?: boolean }>;
       onEngine: (fn: (st: EngineState) => void) => () => void;
       listModels: () => Promise<ModelEntry[]>;
+      listHelpers: () => Promise<SpeedHelper[]>;
       setModelLoad: (file: string, load: LoadSettings) => Promise<ModelEntry[]>;
       modelFolders: () => Promise<string[]>;
       addModelFolder: () => Promise<string[]>;

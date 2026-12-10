@@ -72,6 +72,23 @@ function parseLog(text, targetMB = TARGET_MB) {
 }
 
 /**
+ * A plain reason for the planner's known failures, from its log, or '' for any other failure:
+ * a tensor format the engine does not know, or a speed-up helper that cannot run on its own.
+ */
+function failureReason(text) {
+  const t = String(text || '');
+  const bad = [...t.matchAll(/invalid ggml type (\d+)/g)].map((m) => Number(m[1]));
+  if (bad.length) {
+    const { unsupportedTypes, unsupportedMessage } = require('./gguf.cjs');
+    return unsupportedMessage(unsupportedTypes(bad).length ? unsupportedTypes(bad) : bad.map((n) => `type ${n}`));
+  }
+  if (/requires ctx_other|unknown model architecture: '(dflash|eagle3)'/.test(t)) {
+    return 'This file is a speed-up helper (a draft for speculative decoding), not a chat model. Load the model it was made for and choose this helper as its draft model.';
+  }
+  return '';
+}
+
+/**
  * Plans `model` = { file, context, kvCache, flashAttn }. Resolves to
  * { args, gpuLayers, splitLayers, gpuMB, hostMB, freeMB } or throws with a plain reason.
  */
@@ -110,7 +127,11 @@ function plan(logDir, model) {
       fs.closeSync(log);
       busyLogs.delete(slot);
       const line = stdout.split(/\r?\n/).find((l) => l.startsWith('-c ')) || '';
-      if (code !== 0 || !line) return reject(new Error(`The planner could not plan this model (code ${code}). See logs/plan.log.`));
+      if (code !== 0 || !line) {
+        let text = '';
+        try { text = fs.readFileSync(logFile, 'utf8'); } catch { /* no log: the general reason below */ }
+        return reject(new Error(failureReason(text) || `The planner could not plan this model (code ${code}). See logs/plan.log.`));
+      }
       let numbers = {};
       try { numbers = parseLog(fs.readFileSync(logFile, 'utf8'), TARGET_MB + mmprojMB(model)) || {}; } catch { /* the plan line alone is enough */ }
       const args = splitArgs(line);
@@ -123,4 +144,4 @@ function plan(logDir, model) {
   });
 }
 
-module.exports = { plan, memoryFlags, splitArgs, parseLog, TARGET_MB };
+module.exports = { plan, memoryFlags, splitArgs, parseLog, failureReason, TARGET_MB };

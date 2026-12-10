@@ -49,7 +49,7 @@ test('the command stays short however many programs there are (Windows limits a 
   assert.ok(outer.length < 20000, `outer command is ${outer.length} characters`);
 });
 
-test('Windows\' own PowerShell by its full path, and "no" told apart from other failures by number', () => {
+test('Windows\' own PowerShell by its full path, and "no" told apart from other failures by number', { skip: process.platform !== 'win32' && 'Windows paths' }, () => {
   assert.match(fw.POWERSHELL, /^[A-Za-z]:\\.+\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
   const e = fw.elevate('exit 0');
   assert.ok(e.includes(fw.psQuote(fw.POWERSHELL)));

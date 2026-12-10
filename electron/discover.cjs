@@ -107,8 +107,9 @@ async function query(opts = {}) {
 }
 
 const SPLIT = /-(\d{5})-of-(\d{5})\.gguf$/i;
-// Not models on their own: picture add-ons (mmproj), LoRA adapters, draft and MTP heads, imatrix data.
-const ADDON = /mmproj|lora|adapter|^mtp-|[-_]mtp[-_.]|draft|imatrix/i;
+// Not models on their own: picture add-ons (mmproj), LoRA adapters, draft and MTP heads, speed-up
+// helpers made for one model (DFlash, DSpark, LiliCorr, EAGLE-3), imatrix data.
+const ADDON = /mmproj|lora|adapter|^mtp-|[-_]mtp[-_.]|draft|dflash|dspark|lilicorr|eagle-?3|imatrix/i;
 const QUANT = /(UD-)?(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?)/i;
 
 /** "30B-A3B" style names mark mixture-of-experts models (total and active size). */

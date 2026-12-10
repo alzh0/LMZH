@@ -10,6 +10,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const fit = require('./fit.cjs');
+const drafts = require('./drafts.cjs');
 
 const engines = require('./engines.cjs');
 const LOAD_LIMIT_MS = 300000;
@@ -132,6 +133,8 @@ function createEngine(logName = 'engine.log') {
     const SERVER = engines.server();
     if (!fs.existsSync(SERVER)) { set({ status: 'error', error: 'The llama.cpp engine is missing.' }); return state; }
     if (!fs.existsSync(model.file)) { set({ status: 'error', model: model.name, error: `Model file not found: ${model.file}` }); return state; }
+    // A format the engine cannot read: say so plainly instead of starting the planner, which would fail.
+    if (model.unsupported) { set({ status: 'error', phase: '', model: model.name, file: model.file, error: model.unsupported }); return state; }
 
     set({ status: 'loading', phase: 'planning', model: model.name, file: model.file, gpuLayers: model.gpuLayers,
       context: model.context, error: '', plan: null, risk: null, load: model, needsSpill: false, contextLowered: 0,
@@ -199,9 +202,7 @@ function createEngine(logName = 'engine.log') {
       // The picture add-on next to the model: it can see images.
       ...(model.mmproj && fs.existsSync(model.mmproj) ? ['--mmproj', model.mmproj] : []),
       // A draft model guesses ahead and this model checks the guesses: the same answers, written faster.
-      ...(model.draft && fs.existsSync(model.draft) ? ['--spec-type', 'draft-simple', '--spec-draft-model', model.draft, '--spec-draft-ngl', '999',
-        // Up to 16 guesses at a time, each only while the draft is fairly sure (measured: 27B 55 -> 97 tokens/s).
-        '--spec-draft-n-max', '16', '--spec-draft-p-min', '0.6'] : []),
+      ...(model.draft && fs.existsSync(model.draft) ? drafts.draftArgs(model) : []),
     ], { windowsHide: true, stdio: ['ignore', log, log], env: engines.childEnv({ LLAMA_API_KEY: key }) }); } catch (e) {
       try { fs.closeSync(log); } catch { /* already closed */ }
       set({ status: 'error', phase: '', error: `The engine could not start: ${e.message}` });

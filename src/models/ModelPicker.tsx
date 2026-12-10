@@ -44,7 +44,9 @@ export function ModelPicker({ engine, api, onManage, onSettings }: Props) {
           {api.models.map((m) => (
             <button key={m.file} className={`menu-item ${m.file === engine.file ? 'current' : ''}`} onClick={() => pick(m.file)}>
               <span className="menu-title">{m.name}{extras.some((x) => x.file === m.file && x.status === 'ready') && <span className="loaded-tag">loaded</span>}</span>
-              <span className="menu-sub">{m.fit && <span className={`fit-dot ${m.fit.level}`} />}{[m.info?.sizeLabel, m.quant, gb(m.size), m.fit && speedText(m.fit)].filter(Boolean).join(' · ')}</span>
+              <span className="menu-sub" title={m.unsupported || undefined}>{m.unsupported
+                ? [m.info?.sizeLabel, gb(m.size), 'Format not supported yet'].filter(Boolean).join(' · ')
+                : <>{m.fit && <span className={`fit-dot ${m.fit.level}`} />}{[m.info?.sizeLabel, m.quant, gb(m.size), m.fit && speedText(m.fit)].filter(Boolean).join(' · ')}</>}</span>
             </button>
           ))}
           <div className="menu-sep" />

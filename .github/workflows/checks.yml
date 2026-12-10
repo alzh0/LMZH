@@ -1,0 +1,51 @@
+# Checks every push to main and every pull request on GitHub's computers: type check, unit tests and
+# a build of the app's window code, on Windows and Linux. It builds no installer (see build.yml).
+#
+# Runs only in the public repository (alzh0/LMZH), where Actions minutes are free; in any copy of it
+# the jobs are skipped. Actions are pinned to full commit hashes, the job can only read the code, and
+# dependencies install without running their install scripts.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Checks (${{ matrix.os }})
+    if: github.repository == 'alzh0/LMZH'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      # The checks need no Electron window, so its 100+ MB download is skipped.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - name: Install dependencies (exact versions from the lockfile, no install scripts)
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm run test:guard
+      - name: Build
+        run: npm run build

@@ -6,6 +6,8 @@ const path = require('node:path');
 const engine = require('./engine.cjs');
 const gpu = require('./gpu.cjs');
 const models = require('./models.cjs');
+const drafts = require('./drafts.cjs');
+const gguf = require('./gguf.cjs');
 const settings = require('./settings.cjs');
 const chats = require('./chats.cjs');
 const presets = require('./presets.cjs');
@@ -63,26 +65,36 @@ function loadSettingsFor(m) {
   };
 }
 
-function listModels() {
-  const all = models.list(settings.get());
-  return all.map((m) => {
-    const drafts = draftsFor(m, all);
-    const load = loadSettingsFor(m);
-    // A saved draft model is kept only while it is still there and still fits the model.
-    load.draft = drafts.includes(m.load?.draft) ? m.load.draft : '';
-    return { ...m, load, drafts, tools: toolsRating(m) };
-  });
+/** The files in the model folders, split into chat models and speed-up helpers (DFlash, EAGLE-3). */
+function scan() {
+  const found = models.list(settings.get());
+  return { chat: found.filter((m) => !drafts.isHelper(m)), helpers: found.filter(drafts.isHelper) };
 }
 
 /**
- * Draft models for speculative decoding: models with the very same vocabulary (so the big model can
- * check their guesses) and at most a third of its size (so guessing is quick), not split in parts.
+ * The chat models, with their load settings and the drafts that can speed each up. Speed-up helpers
+ * are not in this list (they cannot run on their own): each is offered as a draft for its own model.
  */
-function draftsFor(m, all) {
-  if (!m.info?.vocab) return [];
-  return all.filter((d) => d.file !== m.file && d.info?.vocab === m.info.vocab && d.size > 0 && d.size * 3 <= m.size
-    && !/-\d{5}-of-\d{5}\.gguf$/i.test(d.file) && !/embed|rerank|mmproj|^mtp-|[-_]mtp[-_.]/i.test(path.basename(d.file)))
-    .sort((a, b) => a.size - b.size).map((d) => d.file);
+function listModels() {
+  const { chat, helpers } = scan();
+  return chat.map((m) => {
+    const draftInfo = drafts.draftsFor(m, chat, helpers);
+    const files = draftInfo.map((d) => d.file);
+    const load = loadSettingsFor(m);
+    // A saved draft model is kept only while it is still there and still fits the model.
+    load.draft = files.includes(m.load?.draft) ? m.load.draft : '';
+    const unsupported = gguf.unsupportedMessage(m.info?.unsupported);
+    return { ...m, load, drafts: files, draftInfo, tools: toolsRating(m), ...(unsupported ? { unsupported } : {}) };
+  });
+}
+
+/** The engine's speculative type for model `m`'s chosen draft ('' for none). */
+const draftType = (m) => m.draftInfo?.find((d) => d.file === m.load.draft)?.type || '';
+
+/** Every speed-up helper in the folders, with the models it can speed up (for the Models page). */
+function listHelpers() {
+  const { chat, helpers } = scan();
+  return drafts.helperList(helpers, chat);
 }
 
 /** How well this model can use skills and tools (from its chat template and size). */
@@ -181,7 +193,7 @@ async function loadModel(file, force = false) {
     await slots.unload(file); // still loading or stopped: never a second copy beside it
   }
   await colibri.stop(); // Colibri runs alone
-  return engine.load(LOGS, { name: m.name, file: m.file, ...m.load, layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' }, force);
+  return engine.load(LOGS, { name: m.name, file: m.file, ...m.load, draftType: draftType(m), unsupported: m.unsupported || '', layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' }, force);
 }
 
 /** At start: load the model used last (or the copy in the project's models folder). */
@@ -300,7 +312,7 @@ function wire() {
   ipcMain.handle('slots:load', async (_e, file) => {
     const m = listModels().find((x) => x.file === String(file));
     if (!m) throw new Error('That model is no longer in your model folders.');
-    return slots.load(LOGS, { name: m.name, file: m.file, ...m.load, layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' });
+    return slots.load(LOGS, { name: m.name, file: m.file, ...m.load, draftType: draftType(m), unsupported: m.unsupported || '', layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' });
   });
   ipcMain.handle('slots:unload', (_e, file) => slots.unload(String(file)));
   slots.onChange((list) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('slots:update', list); });
@@ -369,6 +381,7 @@ function wire() {
     return willfit.estimate(size, info, { context: 16384, kvCache: 'f16' }, withoutExtras(await hardware.specs()), engine.freeForModelsMB() - slots.heldMB().host, 0, 1, spillOn());
   });
   ipcMain.handle('models:folders', () => settings.get().modelFolders);
+  ipcMain.handle('models:helpers', () => listHelpers());
   ipcMain.handle('models:setLoad', (_e, file, load) => {
     if (!listModels().some((m) => m.file === String(file))) return listWithFit(); // only models in the user's folders
     const asked = Math.round(Number(load?.gpuLayers));

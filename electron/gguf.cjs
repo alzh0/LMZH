@@ -9,6 +9,21 @@ const MAX_STR = 1 << 20;     // one text value: 1 MB (real ones are far shorter)
 const MAX_LIST = 20000000;   // a list's items (vocabularies have up to a few hundred thousand)
 const MAX_NESTED = 100000;   // lists of lists, read item by item
 const MAX_KEYS = 100000;     // values in the header
+const MAX_TENSORS = 1000000; // tensors listed in the header (big models have a few thousand)
+const MAX_DIMS = 8;          // a tensor's dimensions (ggml uses at most 4)
+
+// Tensor formats (ggml types) the bundled llama.cpp engine can load: 0-43 without the removed ones.
+// A file with any other type (another build's own format) fails in the engine with "invalid ggml type".
+const ENGINE_TYPE_COUNT = 44;
+const REMOVED_TYPES = new Set([4, 5, 31, 32, 33, 36, 37, 38]);
+// Names of formats only other builds know, so the message can say which one a file needs.
+const OTHER_TYPES = { 142: 'PQ2_0', 143: 'PTQ1_0' };
+const typeSupported = (t) => Number.isInteger(t) && t >= 0 && t < ENGINE_TYPE_COUNT && !REMOVED_TYPES.has(t);
+const typeName = (t) => OTHER_TYPES[t] || `type ${t}`;
+
+// Speed-up helpers, not chat models: they read the hidden states of the model they were trained
+// for, so they only run beside it (speculative decoding), never on their own.
+const HELPER_ARCHS = { dflash: 'draft-dflash', eagle3: 'draft-eagle3' };
 
 class Reader {
   constructor(fd) { this.fd = fd; this.pos = 0; this.buf = Buffer.alloc(0); this.bufStart = 0; }
@@ -57,7 +72,10 @@ class Reader {
   }
 }
 
-/** Returns { version, values } where values holds every plain key/value. Throws if not GGUF. */
+/**
+ * Returns { version, values, tensorTypes }: every plain key/value, and the distinct tensor formats
+ * (ggml type numbers) the file uses. Throws if not GGUF.
+ */
 function readGguf(file) {
   const fd = fs.openSync(file, 'r');
   try {
@@ -65,7 +83,7 @@ function readGguf(file) {
     const o = r.take(4);
     if (r.buf.toString('latin1', o, o + 4) !== 'GGUF') throw new Error('Not a GGUF file');
     const version = r.u32();
-    r.u64(); // tensor count
+    const tensorCount = r.u64();
     const kvCount = r.u64();
     if (kvCount > MAX_KEYS) throw new Error('Too many GGUF values');
     const values = {};
@@ -75,16 +93,45 @@ function readGguf(file) {
       if (typeof v !== 'object') values[key] = v;
       else if (v && typeof v.array === "number") values[`${key}#count`] = v.array; // the size of a list (the vocabulary, say)
     }
-    return { version, values };
+    // The tensor list follows the values: name, dimensions, type, offset. Only the types are kept.
+    // A damaged list keeps the values but no types (half-read entries would be guesses): the engine
+    // then gives its own reason when it loads.
+    let types = new Set();
+    try { readTensorTypes(r, tensorCount, types); } catch { types = new Set(); }
+    return { version, values, tensorTypes: [...types].sort((a, b) => a - b) };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-/** The details LMZH uses, from a GGUF's values. */
-function modelInfo(values) {
+/** Reads the tensor list's entries (name, dimensions, type, data offset) and keeps each type. */
+function readTensorTypes(r, tensorCount, types) {
+  if (tensorCount > MAX_TENSORS) throw new Error('Too many GGUF tensors');
+  for (let i = 0; i < tensorCount; i++) {
+    const n = r.u64();
+    if (n > MAX_STR) throw new Error('GGUF tensor name too long');
+    r.skip(n);
+    const dims = r.u32();
+    if (dims > MAX_DIMS) throw new Error('GGUF tensor has too many dimensions');
+    r.skip(8 * dims);
+    types.add(r.u32());
+    r.skip(8);
+  }
+}
+
+/**
+ * The tensor formats in `tensorTypes` that the bundled engine cannot load, by name ('PTQ1_0'), or
+ * [] when it can load them all.
+ */
+function unsupportedTypes(tensorTypes) {
+  return (tensorTypes || []).filter((t) => !typeSupported(t)).map(typeName);
+}
+
+/** The details LMZH uses, from a GGUF's values (and its tensor formats, when read). */
+function modelInfo(values, tensorTypes = []) {
   const arch = values['general.architecture'] || '';
   const get = (k) => values[`${arch}.${k}`];
+  const unsupported = unsupportedTypes(tensorTypes);
   const heads = get('attention.head_count');
   const embed = get('embedding_length');
   const headDim = heads && embed ? embed / heads : undefined;
@@ -108,7 +155,21 @@ function modelInfo(values) {
       ? `${values['tokenizer.ggml.model']}|${values['tokenizer.ggml.pre'] || ''}|${values['tokenizer.ggml.tokens#count']}` : '',
     // Whether the chat template has tool calls (the template itself is long and stays out).
     toolTemplate: typeof values['tokenizer.chat_template'] === 'string' ? require('./toolfit.cjs').templateKnowsTools(values['tokenizer.chat_template']) : null,
+    // A speed-up helper (DFlash, EAGLE-3): the engine's speculative type for it, and the hidden size
+    // of the model it was trained for (its own embedding_length must be the same).
+    helper: HELPER_ARCHS[arch] || '',
+    targetHidden: HELPER_ARCHS[arch] ? Number(get('target_hidden_size')) || 0 : 0,
+    embed: embed || 0,
+    // Tensor formats the bundled engine cannot load (another build's own quantization).
+    unsupported,
   };
 }
 
-module.exports = { readGguf, modelInfo };
+/** The plain-words reason a file cannot be loaded because of its formats, or '' when it can. */
+function unsupportedMessage(unsupported) {
+  if (!unsupported?.length) return '';
+  const list = [...new Set(unsupported)].join(', ');
+  return `This model uses a format LMZH's engine does not support yet (${list}). It needs a llama.cpp build that knows this format; download a standard version of the model (such as Q4_K_M) to use it now.`;
+}
+
+module.exports = { readGguf, modelInfo, unsupportedTypes, unsupportedMessage, HELPER_ARCHS };
