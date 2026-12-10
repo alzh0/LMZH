@@ -9,6 +9,9 @@ const engine = require('./engine.cjs');
 const ipc = require('./ipc.cjs');
 const desktop = require('./desktop.cjs');
 const privacy = require('./privacy.cjs');
+// The same offline lock on the main process's own Node.js connections (sockets, fetch, http, name lookups),
+// which do not pass through the session's request guard below. Installed before anything can connect.
+require('./nodeguard.cjs').install(() => settings.internetAccess(), (host) => privacy.record(`node://${host}/`, false));
 
 // The data folder (electron/paths.cjs): the project's data/ when started from the project,
 // %APPDATA%\LMZH when installed (its first start copies the project's data over, never moves it).
