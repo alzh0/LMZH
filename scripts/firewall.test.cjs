@@ -98,8 +98,11 @@ test('the installed app ignores the test switches', () => {
 });
 
 test('LMZH\'s list of programs and Windows\' search find the same files, and neither follows a folder link', { skip: process.platform !== 'win32' }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-fw-'));
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-fw-out-'));
+  // The temp folder by its long name: on some PCs TEMP holds a short 8.3 name (RUNNER~1), while
+  // Windows' search always answers with long names.
+  const tmp = fs.realpathSync.native(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(tmp, 'lmzh-fw-'));
+  const outside = fs.mkdtempSync(path.join(tmp, 'lmzh-fw-out-'));
   try {
     let d = dir;
     for (let i = 0; i <= fw.DEPTH + 1; i++) { fs.writeFileSync(path.join(d, `p${i}.exe`), ''); d = path.join(d, `d${i}`); fs.mkdirSync(d); }
