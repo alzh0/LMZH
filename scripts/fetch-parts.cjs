@@ -65,8 +65,10 @@ async function get(name) {
 
 function unzip(zip, dest) {
   fs.mkdirSync(dest, { recursive: true });
-  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Expand-Archive -LiteralPath $env:Z -DestinationPath $env:D -Force'],
-    { env: { ...process.env, Z: zip, D: dest }, stdio: 'inherit' });
+  // Windows' own tar (System32) reads zip files. Not PowerShell's Expand-Archive: started from PowerShell 7
+  // (as on GitHub's computers), Windows PowerShell picks up 7's Archive module and fails.
+  const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  execFileSync(tar, ['-xf', zip, '-C', dest], { stdio: 'inherit' });
 }
 
 /** The skill scanner: Python's embeddable package and SkillSpector with its pinned libraries. */

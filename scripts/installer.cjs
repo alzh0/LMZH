@@ -55,7 +55,11 @@ run('installer', [path.join(root, 'node_modules', 'electron-builder', 'cli.js'),
   '--config', path.join(root, 'electron-builder.config.cjs')], 20 * 60000);
 // A public build must carry nothing from this PC: the user name and home folder are searched for in
 // every shipped text file and program of the unpacked app (bytes, not only text).
-if (isPublic) {
+// On GitHub's build computers there is no personal user: the account is a generic "runner", and the
+// upstream engines (also built on GitHub) carry that name in their build paths, so the check is skipped there.
+const onGitHub = process.env.GITHUB_ACTIONS === 'true' && /^runner(admin)?$/i.test(require('node:os').userInfo().username);
+if (isPublic && onGitHub) console.log('Built on GitHub Actions (user "runner"): the personal-name check is not needed.');
+if (isPublic && !onGitHub) {
   const os = require('node:os');
   const unpacked = path.join(root, 'release', linux ? 'linux-unpacked' : arm ? 'win-arm64-unpacked' : 'win-unpacked');
   const needles = [os.userInfo().username, os.homedir()].filter((x) => x && x.length >= 3)
