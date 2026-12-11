@@ -30,7 +30,7 @@ test('sorts on this PC: smallest, largest, fastest, best fit', () => {
   assert.strictEqual(ids(apply(REPOS, {}, 'smallest')), 'eabcd');
   assert.strictEqual(ids(apply(REPOS, {}, 'largest')), 'dcabe');
   assert.strictEqual(ids(apply(REPOS, {}, 'fastest')), 'ebacd');
-  assert.strictEqual(ids(apply(REPOS, {}, 'bestfit')), 'ebacd'.replace('ebacd', 'ebacd'));
+  assert.strictEqual(ids(apply(REPOS, {}, 'bestfit')), 'ebacd');
   const fastest = apply(REPOS, {}, 'fastest')[2]; // Qwen 9B: its fastest version first
   assert.strictEqual(fastest.versions[0].quant, 'Q4_K_M');
 });

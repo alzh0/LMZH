@@ -10,6 +10,7 @@ const path = require('node:path');
 const settings = require('./settings.cjs');
 const paths = require('./paths.cjs');
 const scanner = require('./scanner.cjs');
+const { withFile } = require('./fileread.cjs');
 
 const SKILL_FILE = 'SKILL.md';
 const MAX_SKILL_TEXT = 100 * 1024;  // a SKILL.md read whole up to this size
@@ -46,10 +47,9 @@ function frontMatter(text) {
 
 function readSkill(dir, builtIn) {
   try {
-    const file = path.join(dir, SKILL_FILE);
-    const st = fs.statSync(file);
-    if (!st.isFile() || st.size > MAX_SKILL_TEXT) return null;
-    const fm = frontMatter(fs.readFileSync(file, 'utf8'));
+    const text = withFile(path.join(dir, SKILL_FILE), (f) => (f.size > MAX_SKILL_TEXT ? null : f.read().toString('utf8')));
+    if (text === null) return null;
+    const fm = frontMatter(text);
     const name = String(fm.name || path.basename(dir)).trim().slice(0, 64);
     const description = String(fm.description || '').trim().slice(0, 1024);
     if (!name || !description) return null; // the format needs both
@@ -225,9 +225,13 @@ function files(id) {
 function fileText(id, rel) {
   const s = byId(id);
   const full = path.join(s.dir, ...String(rel).split('/'));
-  if (!inside(s.dir, full) || !fs.existsSync(full) || !fs.statSync(full).isFile()) throw new Error('That file is not in the skill.');
-  if (fs.statSync(full).size > MAX_FILE_TEXT) throw new Error('That file is too big to show here.');
-  return fs.readFileSync(full, 'utf8');
+  let text = null; // null: missing, unreadable or not a file; false: too big
+  if (inside(s.dir, full)) {
+    try { text = withFile(full, (f) => (f.size > MAX_FILE_TEXT ? false : f.read().toString('utf8'))); } catch { text = null; }
+  }
+  if (text === null) throw new Error('That file is not in the skill.');
+  if (text === false) throw new Error('That file is too big to show here.');
+  return text;
 }
 
 /** Shows the skill's folder in Explorer (or the Linux file manager), SKILL.md picked. */
@@ -304,11 +308,11 @@ function readFile(name, file) {
   const p = path.join(s.dir, String(file || ''));
   if (!inside(s.dir, p)) return { ok: false, text: 'That file is not part of the skill.' };
   try {
-    const st = fs.statSync(p);
-    if (!st.isFile()) return { ok: false, text: 'Not a file.' };
-    const buf = fs.readFileSync(p).subarray(0, MAX_FILE_TEXT);
-    if (buf.includes(0)) return { ok: false, text: 'That file is not text.' };
-    return { ok: true, skill: s.name, text: buf.toString('utf8') };
+    return withFile(p, (f) => {
+      const buf = f.read(MAX_FILE_TEXT);
+      if (buf.includes(0)) return { ok: false, text: 'That file is not text.' };
+      return { ok: true, skill: s.name, text: buf.toString('utf8') };
+    }, () => ({ ok: false, text: 'Not a file.' }));
   } catch { return { ok: false, text: 'That file could not be read.' }; }
 }
 

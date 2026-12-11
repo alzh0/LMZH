@@ -66,9 +66,11 @@ if (!fs.existsSync(pyLib)) { console.error('bin/skillspector/lib is missing: the
     if (field('Name').toLowerCase() === 'skillspector') continue; // listed above
     const lic = field('License-Expression') || field('License').slice(0, 80) || (meta.match(/Classifier: License :: .* :: (.+)$/m) || [])[1] || 'see below';
     const texts = [];
-    const look = (p) => { for (const f of fs.existsSync(p) ? fs.readdirSync(p) : []) { const fp = path.join(p, f); if (fs.statSync(fp).isDirectory()) look(fp); else if (/^(licen[cs]e|copying|notice|authors)/i.test(f)) texts.push(fs.readFileSync(fp, 'utf8').trim()); } };
+    // Folder entries carry their own type: no separate check of a path before it is read.
+    const entries = (p) => { try { return fs.readdirSync(p, { withFileTypes: true }); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } };
+    const look = (p) => { for (const e of entries(p)) { const fp = path.join(p, e.name); if (e.isDirectory()) look(fp); else if (/^(licen[cs]e|copying|notice|authors)/i.test(e.name)) texts.push(fs.readFileSync(fp, 'utf8').trim()); } };
     look(path.join(dir, 'licenses'));
-    for (const f of fs.readdirSync(dir)) if (/^(licen[cs]e|copying|notice)/i.test(f) && fs.statSync(path.join(dir, f)).isFile()) texts.push(fs.readFileSync(path.join(dir, f), 'utf8').trim());
+    for (const e of entries(dir)) if (/^(licen[cs]e|copying|notice)/i.test(e.name) && e.isFile()) texts.push(fs.readFileSync(path.join(dir, e.name), 'utf8').trim());
     out.push(line, `${field('Name')} ${field('Version')} (${lic}), used by the skill scanner`, line, ...(texts.length ? texts : [`License: ${lic}`]), '');
     pyCount++;
   }

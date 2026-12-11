@@ -62,7 +62,8 @@ function bmp(bgra, w, h) {
 }
 
 async function draw(html, w, h, file) {
-  const tmp = path.join(os.tmpdir(), `lmzh-installer-art-${process.pid}-${path.basename(file, ".bmp")}.html`);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-installer-art-'));
+  const tmp = path.join(tmpDir, `${path.basename(file, ".bmp")}.html`);
   fs.writeFileSync(tmp, html);
   const win = new BrowserWindow({ show: false, width: w, height: h, useContentSize: true, frame: false,
     webPreferences: { offscreen: true, sandbox: true, contextIsolation: true } });
@@ -74,7 +75,7 @@ async function draw(html, w, h, file) {
   fs.writeFileSync(file, bmp(img.toBitmap(), size.width, size.height));
   fs.writeFileSync(file.replace(/\.bmp$/, '.png'), img.toPNG()); // to look at; not used by the installer
   win.destroy();
-  fs.rmSync(tmp, { force: true });
+  fs.rmSync(tmpDir, { recursive: true, force: true });
   return `${path.basename(file)} ${size.width}x${size.height}`;
 }
 

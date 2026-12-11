@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const settings = require('./settings.cjs');
 const { isText, FILE_LIMIT } = require('./projects.cjs');
+const { withFile } = require('./fileread.cjs');
 
 const FOLDER_FILES = 40;            // files read from one folder at most
 const TOTAL_LIMIT = 2 * 1024 * 1024; // text given to the model per message at most
@@ -141,15 +142,19 @@ function read(paths, chatId, answer) {
   let total = 0;
   const add = (p, label) => {
     try {
-      const st = fs.statSync(p);
-      // Only ordinary files: Windows device names (CON, NUL, COM1...) would hang a read.
-      if (!st.isFile() || DEVICE.test(path.basename(p))) { skipped.push(`${label} (not a file)`); return; }
-      if (st.size > FILE_LIMIT) { skipped.push(`${label} (over 1 MB)`); return; }
-      if (total + st.size > TOTAL_LIMIT) { skipped.push(`${label} (over the 2 MB a message can hold)`); return; }
-      const buf = fs.readFileSync(p);
-      if (!isText(buf)) { skipped.push(`${label} (not a text file)`); return; }
-      files.push({ name: label, text: buf.toString('utf8') });
-      total += st.size;
+      // Only ordinary files: Windows device names (CON, NUL, COM1...) would hang a read, so they are
+      // refused by name before anything is opened.
+      if (DEVICE.test(path.basename(p))) { skipped.push(`${label} (not a file)`); return; }
+      const why = withFile(p, (f) => {
+        if (f.size > FILE_LIMIT) return 'over 1 MB';
+        if (total + f.size > TOTAL_LIMIT) return 'over the 2 MB a message can hold';
+        const buf = f.read();
+        if (!isText(buf)) return 'not a text file';
+        files.push({ name: label, text: buf.toString('utf8') });
+        total += f.size;
+        return '';
+      }, () => 'not a file');
+      if (why) skipped.push(`${label} (${why})`);
     } catch { skipped.push(`${label} (could not be read)`); }
   };
   for (const p of (Array.isArray(paths) ? paths : []).slice(0, 10)) {

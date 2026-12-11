@@ -10,9 +10,9 @@ const path = require('node:path');
 
 /** The name without the version: LMZH-Setup-0.2.1-arm64-beta.exe -> LMZH-Setup-arm64-beta.exe. */
 function versionless(name, version) {
-  const v = version.replace(/\./g, '\\.');
-  const m = new RegExp(`^(LMZH(?:-Setup)?)-${v}((?:-[A-Za-z0-9_]+)*)\\.(exe|AppImage)$`).exec(name);
-  return m ? `${m[1]}${m[2]}.${m[3]}` : null;
+  // A fixed pattern, with the version compared as plain text (never turned into a pattern itself).
+  const m = /^(LMZH(?:-Setup)?)-(\d+\.\d+\.\d+)((?:-[A-Za-z0-9_]+)*)\.(exe|AppImage)$/.exec(name);
+  return m && m[2] === version ? `${m[1]}${m[3]}.${m[4]}` : null;
 }
 
 const sha256 = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -42,7 +42,8 @@ function prepare(version, from, out) {
 /** The release notes for `version`: its section of CHANGELOG.md (from "## <version>" to the next "## "). */
 function notes(version, changelog = fs.readFileSync(path.join(__dirname, '..', 'CHANGELOG.md'), 'utf8')) {
   const lines = changelog.split(/\r?\n/);
-  const start = lines.findIndex((l) => new RegExp(`^## ${version.replace(/\./g, '\\.')}(\\s|$)`).test(l));
+  const head = `## ${version}`;
+  const start = lines.findIndex((l) => l.startsWith(head) && (l.length === head.length || /\s/.test(l[head.length])));
   if (start < 0) throw new Error(`CHANGELOG.md has no "## ${version}" section.`);
   const end = lines.findIndex((l, i) => i > start && /^## /.test(l));
   return lines.slice(start + 1, end < 0 ? undefined : end).join('\n').trim();

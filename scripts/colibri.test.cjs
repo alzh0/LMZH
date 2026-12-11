@@ -22,13 +22,15 @@ test('Start is refused with numbers when Colibri has no room for one expert slot
 });
 
 test("Colibri's memory error from its log becomes plain words", () => {
-  const f = path.join(os.tmpdir(), `lmzh-colibri-${process.pid}.log`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-colibri-'));
+  const f = path.join(dir, 'colibri.log');
   fs.writeFileSync(f, '  QuickEdit is off in this console while colibri runs\r\ninvalid resource plan: Qwen3.8 RAM budget cannot hold one expert slot per loaded layer\r\n');
   assert.match(colibri.reasonFromLog(f), /^Not enough free memory to start Colibri/);
   fs.writeFileSync(f, 'something else went wrong\n');
   assert.strictEqual(colibri.reasonFromLog(f), 'Colibri stopped while starting: something else went wrong');
   fs.unlinkSync(f);
   assert.strictEqual(colibri.reasonFromLog(f), 'Colibri stopped while starting.');
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('Prepare says why a file cannot be used: a network or shared folder, a missing file', () => {
@@ -38,11 +40,12 @@ test('Prepare says why a file cannot be used: a network or shared folder, a miss
   assert.match(share.text, /\\\\nas\\share\)/, 'names the share');
   assert.strictEqual(colibri.fileProblem('C:\\notes.txt').text, 'Choose a .gguf file.');
   if (process.platform !== 'win32') return; // Colibri runs on Windows: the rest uses drive-letter paths
-  assert.match(colibri.fileProblem(path.join(os.tmpdir(), 'lmzh-none', 'x.gguf')).text, /no longer there/);
-  const f = path.join(os.tmpdir(), `lmzh-prep-${process.pid}.gguf`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-prep-'));
+  assert.match(colibri.fileProblem(path.join(dir, 'none', 'x.gguf')).text, /no longer there/);
+  const f = path.join(dir, 'prep.gguf');
   fs.writeFileSync(f, 'GGUF');
   assert.strictEqual(colibri.fileProblem(f), null);
-  fs.unlinkSync(f);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('Copy to this PC copies every part of a split model and never replaces a different file', async () => {

@@ -22,7 +22,8 @@ const CODE_SIGNS = new RegExp([
   String.raw`[{}]\s*$`, String.raw`\)\s*;\s*$`, '=>', String.raw`\w::\w`,
 ].join('|'), 'm');
 // Each word must start a word: "prove" is not found in "improve", nor "review" in "preview".
-const HARD_RE = HARD_WORDS.map((w) => ({ w, re: new RegExp(String.raw`\b${w.replace(/[-]/g, '\\-')}`, 'i') }));
+const escapeRegExp = (s) => s.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&');
+const HARD_RE = HARD_WORDS.map((w) => ({ w, re: new RegExp(String.raw`\b${escapeRegExp(w)}`, 'i') }));
 
 /**
  * Easy or hard, with a short reason in plain words. Long messages, attached files, code,

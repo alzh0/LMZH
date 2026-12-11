@@ -56,9 +56,11 @@ async function get(name) {
   console.log(`download ${url}`);
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
-  fs.writeFileSync(`${file}.part`, Buffer.from(await r.arrayBuffer()));
-  const got = await sha256(`${file}.part`);
-  if (got !== want) { fs.rmSync(`${file}.part`); throw new Error(`${name}: checksum ${got}, expected ${want}`); }
+  // Checked against the fixed SHA-256 before anything is written: only the expected bytes reach the disk.
+  const body = Buffer.from(await r.arrayBuffer());
+  const got = crypto.createHash('sha256').update(body).digest('hex');
+  if (got !== want) throw new Error(`${name}: checksum ${got}, expected ${want}`);
+  fs.writeFileSync(`${file}.part`, body);
   fs.renameSync(`${file}.part`, file);
   return file;
 }

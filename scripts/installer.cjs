@@ -69,10 +69,12 @@ if (isPublic && !onGitHub) {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const f = path.join(dir, e.name);
       if (e.isDirectory()) { walk(f); continue; }
-      const size = fs.statSync(f).size;
-      if (size > 64 * 1024 * 1024 || /\.gguf$/i.test(e.name)) continue; // models and huge libraries: checked by their source
-      const b = fs.readFileSync(f);
-      if (needles.some((n) => b.includes(n))) found.push(path.relative(unpacked, f));
+      if (/\.gguf$/i.test(e.name)) continue; // models: checked by their source
+      // One open handle for the size check and the read, so both see the same file.
+      const fd = fs.openSync(f, 'r');
+      let b = null;
+      try { if (fs.fstatSync(fd).size <= 64 * 1024 * 1024) b = fs.readFileSync(fd); } finally { fs.closeSync(fd); } // huge libraries: checked by their source
+      if (b && needles.some((n) => b.includes(n))) found.push(path.relative(unpacked, f));
     }
   };
   if (fs.existsSync(unpacked)) walk(unpacked);

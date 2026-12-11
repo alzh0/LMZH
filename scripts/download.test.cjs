@@ -54,7 +54,7 @@ test('a dropped connection keeps the bytes, and the next try asks only for the r
   try { await fetchResume(opts(s.url, part, { memo })); } catch (e) { err = e; }
   assert.ok(err, 'the cut is reported');
   assert.ok(isPassing(err), `a passing trouble: ${err && err.message}`);
-  const kept = fs.statSync(part).size;
+  const kept = fs.readFileSync(part).length;
   assert.ok(kept > 0 && kept < DATA.length, `part of the file is kept (${kept})`);
   assert.strictEqual(memo.bytes, kept, 'the checksum so far is remembered');
   await fetchResume(opts(s.url, part, { memo }));

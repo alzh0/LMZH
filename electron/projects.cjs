@@ -5,6 +5,7 @@ const { app, dialog } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { withFile } = require('./fileread.cjs');
 
 const ID = /^[a-z0-9-]{8,64}$/;
 const FILE_LIMIT = 1024 * 1024;   // 1 MB of text a file
@@ -91,11 +92,14 @@ function readTextFiles(paths) {
   for (const p of paths) {
     const name = path.basename(p);
     try {
-      const st = fs.statSync(p);
-      if (st.size > FILE_LIMIT) { skipped.push(`${name} (over 1 MB)`); continue; }
-      const buf = fs.readFileSync(p);
-      if (!isText(buf)) { skipped.push(`${name} (not a text file)`); continue; }
-      files.push({ name, text: buf.toString('utf8') });
+      const why = withFile(p, (f) => {
+        if (f.size > FILE_LIMIT) return 'over 1 MB';
+        const buf = f.read();
+        if (!isText(buf)) return 'not a text file';
+        files.push({ name, text: buf.toString('utf8') });
+        return '';
+      }, () => 'could not be read');
+      if (why) skipped.push(`${name} (${why})`);
     } catch { skipped.push(`${name} (could not be read)`); }
   }
   return { files, skipped };
