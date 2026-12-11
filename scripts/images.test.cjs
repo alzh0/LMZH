@@ -52,6 +52,18 @@ test('a file that is not a whole PNG is refused', () => {
   assert.throws(() => images.mark(Buffer.from('GIF89a not a png at all, long enough to read'), ''));
   const cut = tinyPng().subarray(0, 40);
   assert.throws(() => images.mark(cut, ''));
+  // Only the full signature, undamaged chunks with well-formed types, and a 13-byte header pass.
+  const badSig = Buffer.from(tinyPng()); badSig[0] = 0x00;
+  assert.throws(() => images.mark(badSig, ''), /Not a PNG/);
+  const badCrc = Buffer.from(tinyPng()); badCrc[8 + 8 + 13] ^= 0xff; // the IHDR chunk's CRC
+  assert.throws(() => images.mark(badCrc, ''), /damaged/);
+  const badType = Buffer.concat([tinyPng().subarray(0, 33), chunk('ID@T', Buffer.from([1])), tinyPng().subarray(33)]);
+  assert.throws(() => images.mark(badType, ''), /Not a PNG/);
+  const shortHeader = Buffer.concat([tinyPng().subarray(0, 8), chunk('IHDR', Buffer.alloc(12)), tinyPng().subarray(33)]);
+  assert.throws(() => images.mark(shortHeader, ''), /Not a whole PNG/);
+  // Anything after the end of the picture is left out of the saved file.
+  const tail = Buffer.concat([tinyPng(), Buffer.from('MZ trailing bytes after IEND')]);
+  assert.ok(!images.mark(tail, '').includes('MZ trailing'));
 });
 
 test('picture ids never become other paths', () => {

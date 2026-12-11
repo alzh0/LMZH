@@ -60,20 +60,30 @@ function xmp(prompt) {
 /** iTXt (UTF-8 text): keyword, no compression, no language. */
 const itxt = (key, text) => chunk('iTXt', Buffer.concat([Buffer.from(key, 'latin1'), Buffer.from([0, 0, 0, 0, 0]), Buffer.from(text, 'utf8')]));
 
-/** The PNG's chunks as [{ type, start, end }] (end is past the CRC); throws on anything that is not a PNG. */
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const CHUNK_TYPE = /^[A-Za-z]{4}$/;
+
+/**
+ * The PNG's chunks as [{ type, start, end }] (end is past the CRC); throws on anything that is not a whole,
+ * undamaged PNG: the full signature, well-formed chunk types, every chunk's CRC, a 13-byte IHDR first and IEND last.
+ * Bytes after IEND are never part of a chunk, so `mark` leaves them out.
+ */
 function chunks(png) {
-  if (png.length < 33 || png.toString('latin1', 1, 4) !== 'PNG') throw new Error('Not a PNG picture.');
+  if (!Buffer.isBuffer(png) || png.length < 33 || png.length > MAX_PICTURE
+    || !png.subarray(0, 8).equals(PNG_SIGNATURE)) throw new Error('Not a PNG picture.');
   const out = [];
   let i = 8;
   while (i + 12 <= png.length) {
     const len = png.readUInt32BE(i);
     const type = png.toString('latin1', i + 4, i + 8);
+    if (!CHUNK_TYPE.test(type)) throw new Error('Not a PNG picture.');
     if (i + 12 + len > png.length) throw new Error('The picture is cut short.');
+    if ((zlib.crc32(png.subarray(i + 4, i + 8 + len)) >>> 0) !== png.readUInt32BE(i + 8 + len)) throw new Error('The picture is damaged.');
     out.push({ type, start: i, end: i + 12 + len });
     i += 12 + len;
     if (type === 'IEND') break;
   }
-  if (!out.length || out[0].type !== 'IHDR' || out[out.length - 1].type !== 'IEND') throw new Error('Not a whole PNG picture.');
+  if (!out.length || out[0].type !== 'IHDR' || out[0].end - out[0].start !== 25 || out[out.length - 1].type !== 'IEND') throw new Error('Not a whole PNG picture.');
   return out;
 }
 
