@@ -17,6 +17,7 @@ export function EngineCard({ onPrivacy, onChanged }: { onPrivacy?: () => void; o
     let live = true;
     window.lmzh.engines.status().then((s) => { if (live) { setSt(s); setJob(s.job); } });
     const off = window.lmzh.engines.onProgress((j) => {
+      if (j && j.kind === 'image') return; // a picture engine download (the Images page shows it)
       setJob(j);
       if (j && j.state !== 'downloading' && j.state !== 'unpacking') window.lmzh.engines.status().then((s) => { setSt(s); onChanged?.(); });
     });

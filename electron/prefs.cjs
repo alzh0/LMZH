@@ -8,7 +8,7 @@ const settings = require('./settings.cjs');
 const FONTS = ['default', 'sans', 'system', 'dyslexic'];
 const BUILT_IN = ['normal', 'concise', 'explanatory', 'formal'];
 // The sidebar's places, in their usual order. The user may reorder them and hide any.
-const TABS = ['newchat', 'search', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'];
+const TABS = ['newchat', 'search', 'images', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'];
 
 /** A clean sidebar layout: every known place once, in the saved order, then any new ones. */
 function cleanSidebar(x) {

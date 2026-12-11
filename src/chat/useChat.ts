@@ -62,6 +62,18 @@ const SAVE_SKILL_TOOL = { type: 'function', function: { name: 'save_skill',
       required: ['path', 'content'] } },
   }, required: ['name', 'files'] } } };
 
+/**
+ * Images (beta): offered when a picture engine and a picture model are ready. The picture is made only
+ * after the user sees the prompt and allows it (or chose "always" for this chat).
+ */
+const IMAGE_TOOL = { type: 'function', function: { name: 'make_image',
+  description: 'Make a picture on this PC with the user\'s picture model. Use it only when the user asks for a picture, drawing, photo, illustration or image. The user sees your prompt and allows it first.',
+  parameters: { type: 'object', properties: {
+    prompt: { type: 'string', description: 'A detailed description of the picture in English: subject, setting, style, light, colours. Put any words that must appear in the picture in quotes.' },
+    shape: { type: 'string', enum: ['square', 'portrait', 'landscape'], description: 'The picture\'s shape' },
+  }, required: ['prompt'] } } };
+const IMAGE_SYSTEM = 'You can make pictures with the make_image tool, on this PC. Use it only when the user asks for a picture. After it, say in one short sentence that the picture is above; do not describe details you cannot see.';
+
 /** A first title from the first message, until the automatic title arrives. */
 function titleFrom(text: string): string {
   const line = text.trim().split('\n')[0].replace(/\s+/g, ' ');
@@ -141,7 +153,8 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   const deletedRef = useRef(new Set<string>()); // chats deleted in this session: never saved again
   const switchingRef = useRef(false); // the auto switch is loading a model
   const permissionRef = useRef<((a: FileAnswer) => void) | null>(null);
-  const toolAskRef = useRef<((a: FileAnswer) => void) | null>(null); // a tool use waiting for the user's answer
+  const toolAskRef = useRef<((a: FileAnswer, edited?: string) => void) | null>(null); // a tool use waiting for the user's answer (and an edited picture prompt)
+  const imageAlwaysRef = useRef(new Set<string>()); // chats where "always make pictures" was chosen (until LMZH closes)
   const idRef = useRef<string | null>(null);
   const titleRef = useRef('New chat');
   const titledRef = useRef(false); // true once renamed or given its automatic title
@@ -226,12 +239,41 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       window.lmzh.mcp.tools().catch(() => [] as McpTool[]),
     ]);
     const maker = /^- skill-maker(-copy(-\d+)?)?:/m.test(system); // skill-maker is in use: it may save what it writes
-    const specs: unknown[] = [...(system ? SKILL_TOOLS : []), ...(maker ? [SAVE_SKILL_TOOL] : []), ...mcp.map((t) => t.spec)];
-    return { system, specs, mcp };
+    const pictures = (await window.lmzh.images.chatReady().catch(() => ({ ready: false }))).ready;
+    const specs: unknown[] = [...(system ? SKILL_TOOLS : []), ...(maker ? [SAVE_SKILL_TOOL] : []), ...(pictures ? [IMAGE_TOOL] : []), ...mcp.map((t) => t.spec)];
+    return { system: [system, pictures ? IMAGE_SYSTEM : ''].filter(Boolean).join('\n\n'), specs, mcp };
   };
 
   const patchTool = (id: string, patch: Partial<ToolUse>) =>
     patchLast((m) => ({ ...m, tools: (m.tools ?? []).map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+
+  /**
+   * Makes a picture for the chat (the card `id` already in the last message), showing its progress on the
+   * card. Returns what the model is told. The picture model loads only now and unloads after.
+   */
+  const makeImage = async (id: string, prompt: string, shape: string, run: Run, signal?: AbortSignal): Promise<string> => {
+    patchTool(id, { status: 'running', args: prompt, progress: 'Loading the picture model…' });
+    const off = window.lmzh.images.onProgress((ev) => {
+      if (run.gone || ev.state !== 'working') return;
+      const text = ev.stage === 'sampling' && ev.total ? `Drawing: step ${ev.step} of ${ev.total}` : ev.stage === 'loading' ? 'Loading the picture model…' : 'Finishing the picture…';
+      patchTool(id, { progress: text });
+    });
+    const onAbort = () => { window.lmzh.images.stop().catch(() => {}); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const r = await window.lmzh.images.generate({ kit: '', prompt, width: 1024, height: 1024, steps: 0, cfg: 0, seed: -1, count: 1,
+        inChat: true, shape: shape === 'portrait' || shape === 'landscape' ? shape : 'square' });
+      if (r.stopped || signal?.aborted) { if (!run.gone) patchTool(id, { status: 'denied', progress: undefined, result: 'Stopped.' }); return 'Stopped by the user.'; }
+      const pic = r.pictures[0];
+      if (!run.gone) patchTool(id, { status: 'done', progress: undefined, pictures: r.pictures.map((x) => x.id), label: `Picture made with ${r.kit ?? pic.kit.label}`,
+        result: `${pic.width} × ${pic.height}, seed ${pic.seed}, ${(pic.ms / 1000).toFixed(1)} s` });
+      return `The picture was made and is shown to the user above (${pic.width} × ${pic.height}). Tell the user in one short sentence. Do not describe details you cannot see.`;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e);
+      if (!run.gone) patchTool(id, { status: 'error', progress: undefined, result: msg });
+      return `The picture could not be made: ${msg} Tell the user briefly.`;
+    } finally { off(); signal?.removeEventListener('abort', onAbort); }
+  };
 
   /**
    * Runs one tool the model asked for and returns its answer for the model. Skills are read at
@@ -283,6 +325,29 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
         return msg;
       }
     }
+    if (c.name === 'make_image') {
+      // The user sees the prompt (and may change it) before anything is made, unless "always" for this chat.
+      let prompt = String(args.prompt ?? '').trim().slice(0, 4000);
+      if (!prompt) return 'Write a prompt for the picture first.';
+      add({ kind: 'image', name: c.name, label: 'Make a picture', args: prompt, status: 'asking' });
+      await persist();
+      if (run.gone) return '';
+      const chatId = idRef.current ?? '';
+      if (!chatId || !imageAlwaysRef.current.has(chatId)) {
+        if (signal?.aborted) return 'Stopped by the user.';
+        let edited: string | undefined;
+        const answer = await new Promise<FileAnswer>((res) => {
+          toolAskRef.current = (a, e) => { edited = e; res(a); };
+          signal?.addEventListener('abort', () => res('deny'), { once: true });
+        });
+        toolAskRef.current = null;
+        if (run.gone) return '';
+        if (answer === 'deny') { patchTool(id, { status: 'denied' }); denied?.add(c.name); return 'The user did not want this picture. Do not make another unless they ask.'; }
+        if (answer === 'always' && chatId) imageAlwaysRef.current.add(chatId); // never for a chat without its id (that would be every new chat)
+        if (edited && edited.trim()) prompt = edited.trim().slice(0, 4000);
+      }
+      return makeImage(id, prompt, String(args.shape ?? ''), run, signal);
+    }
     const tool = mcp.find((t) => t.key === c.name);
     if (!tool) return `There is no tool named ${c.name}. Answer without it.`;
     const label = `${tool.serverName} › ${tool.tool}`;
@@ -319,7 +384,32 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
   };
 
   /** The answer to a tool question in the chat: once, always (this tool in this chat) or no. */
-  const answerTool = useCallback((a: FileAnswer) => toolAskRef.current?.(a), []);
+  const answerTool = useCallback((a: FileAnswer, edited?: string) => toolAskRef.current?.(a, edited), []);
+
+  /**
+   * /image: a picture straight from the user's words, without the chat model (the user typed the prompt,
+   * so nothing is asked). It shows as a question and a picture card in the chat.
+   */
+  const sendImage = useCallback(async (prompt: string) => {
+    const text = prompt.trim().slice(0, 4000);
+    if (!text) return;
+    const run = begin();
+    if (!run) return;
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    try {
+      const user: Message = { id: nextId++, role: 'user', content: `/image ${text}`, reasoning: '', status: 'done' };
+      if (!idRef.current) { titleRef.current = titleFrom(text); titledRef.current = false; }
+      const id = `image-${nextId++}`;
+      put((ms) => [...ms, user, { ...newReply(), tools: [{ id, kind: 'image', name: 'make_image', label: 'Make a picture', args: text, status: 'running' }] }]);
+      persist();
+      await makeImage(id, text, 'square', run, ctrl.signal);
+      if (!run.gone) patchLast((m) => ({ ...m, status: ctrl.signal.aborted ? 'stopped' : 'done' }));
+    } finally {
+      if (abort.current === ctrl) abort.current = null;
+      if (!run.gone) { end(run); await persist(); }
+    }
+  }, [persist]);
 
   /** Streams a reply into the last message, answering `turns`. */
   const runReply = useCallback(async (turns: Turn[], run: Run, eng: EngineState, auto?: string) => {
@@ -732,7 +822,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     else if (msgsRef.current.length) persist();
   }, [persist]);
 
-  return { messages, chatId, projectId, busy, pinned, setPin, startOver, branchFrom, stopping, answerFiles, answerTool, send, retry, edit, showVersion, stop, clear, open, renamed, deleted, settings, setSettings };
+  return { messages, chatId, projectId, busy, pinned, setPin, startOver, branchFrom, stopping, answerFiles, answerTool, sendImage, send, retry, edit, showVersion, stop, clear, open, renamed, deleted, settings, setSettings };
 }
 
 export type ChatApi = ReturnType<typeof useChat>;

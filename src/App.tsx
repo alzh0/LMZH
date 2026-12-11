@@ -19,6 +19,7 @@ import { ProjectsScreen } from './projects/ProjectsScreen';
 import { ColibriScreen } from './colibri/ColibriScreen';
 import { DiscoverScreen } from './discover/DiscoverScreen';
 import { SkillsScreen } from './components/SkillsScreen';
+import { ImagesScreen } from './images/ImagesScreen';
 
 export function App() {
   const [screen, setScreenRaw] = useState<Screen>('chat');
@@ -32,6 +33,7 @@ export function App() {
     setFocus(open && (sel || at === 'privacy') ? { sel: sel || '.internet-toggle', n: Date.now() } : null);
   };
   const setScreen = (s: Screen) => { setSettingsOpen(false); setScreenRaw(s); };
+  const [discoverMode, setDiscoverMode] = useState<'chat' | 'pictures'>('chat'); // Images' "Open Discover" opens it at picture models
   const [collapsed, setCollapsed] = useState(false);
   // A narrow window (or a big zoom) folds the sidebar away so the chat keeps its room; widening the
   // window brings it back as the user had it.
@@ -98,7 +100,7 @@ export function App() {
     <div className={`app ${collapsed ? 'sidebar-collapsed' : ''}`}>
       <Sidebar
         screen={screen}
-        onScreen={setScreen}
+        onScreen={(s) => { if (s === 'discover') setDiscoverMode('chat'); setScreen(s); }}
         onNewChat={() => { chat.clear(); setScreen('chat'); }}
         onSearch={actions.search}
         onSettings={() => setSettingsOpen(true)}
@@ -118,12 +120,13 @@ export function App() {
       />
       <main className="main">
         {screen === 'chat' && <ChatScreen engine={engine} chat={chat} models={models} onManage={() => setScreen('models')} onModelSettings={() => setSettingsOpen(true, 'models', '#setting-auto-switch')} onPrivacy={() => setSettingsOpen(true, 'privacy')} onFileSetting={() => setSettingsOpen(true, 'privacy', '#setting-files-reading')} onPrivacyProof={() => setSettingsOpen(true, 'privacy', '.privacy-card')} onSaveDefault={chatDefaults.save} presets={presets} prefs={prefs}
-          onSkills={() => setScreen('skills')} onListChanged={list.refresh} onReport={() => setReporting(true)}
+          onSkills={() => setScreen('skills')} onImages={() => setScreen('images')} onListChanged={list.refresh} onReport={() => setReporting(true)}
           title={list.all.find((c) => c.id === chat.chatId)?.title ?? ''}
           project={projects.current && chat.projectId ? { id: projects.current.id, name: projects.current.name } : null}
           onOpenProject={(id) => { setOpenProject(id); setScreen('projects'); }} />}
-        {screen === 'models' && <ModelsScreen engine={engine} api={models} onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
-        {screen === 'discover' && <DiscoverScreen onOpenSetting={() => setSettingsOpen(true, 'privacy')} />}
+        {screen === 'images' && <ImagesScreen onPrivacy={() => setSettingsOpen(true, 'privacy')} onDiscover={() => { setDiscoverMode('pictures'); setScreen('discover'); }} />}
+        {screen === 'models' && <ModelsScreen engine={engine} api={models} onPrivacy={() => setSettingsOpen(true, 'privacy')} onOpenImages={() => setScreen('images')} />}
+        {screen === 'discover' && <DiscoverScreen mode={discoverMode} onOpenImages={() => setScreen('images')} onOpenSetting={() => setSettingsOpen(true, 'privacy')} />}
         {screen === 'skills' && <SkillsScreen onPrivacy={() => setSettingsOpen(true, 'privacy')} />}
         {screen === 'colibri' && <ColibriScreen engine={engine} onModels={() => setScreen('models')} />}
         {screen === 'projects' && (

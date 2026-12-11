@@ -8,7 +8,7 @@ import { useInternet } from '../useInternet';
 import { NetInfo } from './NetInfo';
 import { HelperAsk } from './HelperAsk';
 
-export type Screen = 'chat' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
+export type Screen = 'chat' | 'images' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
 
 type Props = {
   screen: Screen;
@@ -42,9 +42,9 @@ type Props = {
 export function Sidebar(p: Props) {
   const { screen, onScreen, collapsed, onToggle, onNewChat, list } = p;
   const net = useInternet();
-  const nav = (s: Screen, label: string, icon: ReactNode) => (
-    <button className={`side-item ${screen === s && !p.settingsOpen ? 'active' : ''}`} onClick={() => onScreen(s)} title={label}>
-      {icon}<span className="label">{label}</span>
+  const nav = (s: Screen, label: string, icon: ReactNode, beta = false) => (
+    <button className={`side-item ${screen === s && !p.settingsOpen ? 'active' : ''}`} onClick={() => onScreen(s)} title={beta ? `${label} (beta)` : label}>
+      {icon}<span className="label">{label}</span>{beta && !collapsed && <span className="beta-tag">Beta</span>}
     </button>
   );
   // One place of the sidebar's top part, in the order chosen in Settings › Appearance › Sidebar.
@@ -63,7 +63,7 @@ export function Sidebar(p: Props) {
           </label>
         );
     }
-    return nav(t, TAB_INFO[t].label, TAB_INFO[t].icon);
+    return nav(t, TAB_INFO[t].label, TAB_INFO[t].icon, t === 'images');
   };
   const item = (c: ChatSummary) => (
     <ChatItem key={c.id} chat={c} active={screen === 'chat' && p.openId === c.id}

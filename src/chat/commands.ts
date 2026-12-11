@@ -24,6 +24,7 @@ export const COMMANDS: Command[] = [
   { name: 'internet', about: 'Whether LMZH may go online, and where to change it' },
   { name: 'file-access', about: 'Whether this chat may read files on your PC' },
   { name: 'report', about: 'Report a problem' },
+  { name: 'image', about: 'Make a picture from your words, on this PC (Images, beta)', arg: 'what the picture shows' },
 ];
 
 const BUILT_IN = new Set(COMMANDS.map((c) => c.name));
@@ -57,6 +58,15 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
       return note('Commands', COMMANDS.map((k) => `/${k.name}${k.arg ? ` <${k.arg}>` : ''}: ${k.about}`).concat('/<skill name> <message>: use a skill for one message'));
     case 'new':
       chat.clear();
+      return null;
+    case 'image':
+      if (!arg.trim()) return note('/image', ['Write what the picture should show, for example: /image a lighthouse at dusk, photo']);
+      if (chat.busy) return note('Not now', [BUSY_NOTE], undefined, true);
+      {
+        const ready = await window.lmzh.images.chatReady().catch(() => ({ ready: false, kit: '' }));
+        if (!ready.ready) return note('Images is not ready', ['Pictures need the picture engine and a picture model (Images, in the sidebar), and "Pictures in chats" on in Settings › Images.'], undefined, true);
+      }
+      chat.sendImage(arg);
       return null;
     case 'clear':
       if (!chat.messages.length) return note('Nothing to clear', ['This chat is already empty.']);

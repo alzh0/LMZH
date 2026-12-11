@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { EngineState, LoadSettings, MemoryPlan, ModelEntry, SpeedHelper } from '../lmzh';
+import type { EngineState, LoadSettings, MemoryPlan, ModelEntry, SpeedHelper, ImagesStatus } from '../lmzh';
 import type { ModelsApi } from './useModels';
 import { useGpu } from './useGpu';
 import { gb, gbFromMB, splitEstimate } from './vram';
@@ -259,7 +259,33 @@ function HelpersCard({ models }: { models: ModelEntry[] }) {
   );
 }
 
-export function ModelsScreen({ engine, api, onPrivacy }: { engine: EngineState; api: ModelsApi; onPrivacy?: () => void }) {
+const PIC_FIT: Record<string, string> = { fits: 'Fits on your graphics card', partly: 'Partly in system memory (a little slower)', slow: 'Processor only (slow)', no: 'Too big for this PC' };
+
+/** Picture models (Images, beta) found in the model folders: one row per kit (model, text reader and VAE together). */
+function PictureModelsCard({ models, onOpenImages }: { models: ModelEntry[]; onOpenImages?: () => void }) {
+  const [kits, setKits] = useState<ImagesStatus['kits']>([]);
+  useEffect(() => { window.lmzh.images.status().then((s) => setKits(s.kits)).catch(() => setKits([])); }, [models]);
+  if (!kits.length) return null;
+  return (
+    <>
+      <h3 className="sub-head">Picture models <span className="beta-tag">Beta</span></h3>
+      <section className="card picture-models-card">
+        {kits.map((k) => (
+          <div className="row" key={k.id}>
+            <div className="grow">
+              <div className="row-title">{k.label} <span className="faint">{gb(k.size)}</span> {!k.license.commercial && <span className="nc-badge">Non-commercial</span>}</div>
+              <div className="row-sub">{k.missing.length ? `Needs its ${k.missing.join(' and ')} in the same folder.` : `${k.name} with its ${k.family === 'sdxl' ? 'VAE' : 'text reader and VAE'}`} · {k.license.name}: {k.license.summary}{k.fit ? ` · ${PIC_FIT[k.fit.level]}` : ''}</div>
+              <div className="row-sub mono">{k.folder}</div>
+            </div>
+            {!k.missing.length && <button className="btn" onClick={onOpenImages}>Make pictures</button>}
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+
+export function ModelsScreen({ engine, api, onPrivacy, onOpenImages }: { engine: EngineState; api: ModelsApi; onPrivacy?: () => void; onOpenImages?: () => void }) {
   const extras = useExtras();
   const mem = useGpu();
   const ram = useSystemMemory();
@@ -283,6 +309,7 @@ export function ModelsScreen({ engine, api, onPrivacy }: { engine: EngineState; 
       </section>
 
       <HelpersCard models={api.models} />
+      <PictureModelsCard models={api.models} onOpenImages={onOpenImages} />
 
       <h3 className="sub-head">Model folders</h3>
       <section className="card">

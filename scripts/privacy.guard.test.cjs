@@ -38,12 +38,12 @@ const PATTERNS = {
 // What each approved call is for. Outside sites are reached only while Internet access is on.
 const APPROVED = {
   'electron/apiServer.cjs': { 'node:http(s)': 1 }, // the Local server, listening on this PC only
-  'electron/avatars.cjs': { 'net.fetch': 2 }, // makers' pictures in Discover (Hugging Face), Internet access on only
   'electron/colibri.cjs': { 'node:net/tls/dgram': 1, fetch: 1 }, // a free port on 127.0.0.1; Colibri's own server on 127.0.0.1
   'electron/discover.cjs': { 'net.fetch': 2 }, // Hugging Face search and model downloads, Internet access on only
   'electron/engine.cjs': { 'node:net/tls/dgram': 1, fetch: 2 }, // a free port; llama-server's health and slots on 127.0.0.1
   'electron/engines.cjs': { 'net.fetch': 1 }, // engine downloads the user asks for (GitHub releases), Internet access on only
   'electron/helper.cjs': { 'node:net/tls/dgram': 1, fetch: 2 }, // the helper AI's own server on 127.0.0.1
+  'electron/imageEngine.cjs': { 'node:net/tls/dgram': 1, fetch: 1 }, // a free port; the picture engine's own server on 127.0.0.1 (Images)
   'electron/hub.cjs': { 'net.fetch': 1, openExternal: 1 }, // the skills Hub (GitHub), Internet access on only; its share page in the browser
   'electron/nodeguard.cjs': { 'node:net/tls/dgram': 2, 'node:dns': 1 }, // the offline lock on Node's own connections (it refuses, never connects)
   'electron/privacy.cjs': { 'node:dns': 1 }, // names the privacy panel's connections, only while Internet access is on
@@ -55,14 +55,16 @@ const APPROVED = {
 // Sites the app may name. 127.0.0.1 and localhost are this PC; example.com is placeholder text only.
 const APPROVED_HOSTS = new Set([
   '127.0.0.1', 'localhost', 'example.com',
-  'huggingface.co', // Discover (search, downloads, makers' pictures)
+  'huggingface.co', // Discover (search and downloads)
   'github.com', // engine downloads from llama.cpp's releases, Report a problem, the Hub's share page
   'raw.githubusercontent.com', // the skills Hub's files
+  // XML namespace names written inside each picture's AI-generated mark (Images); names only, never connected to.
+  'cv.iptc.org', 'iptc.org', 'www.w3.org', 'purl.org',
 ]);
 
 // Main-process files that may reach outside this PC: each must check the Internet access setting itself
 // (on top of the session's offline lock).
-const OUTSIDE = ['electron/avatars.cjs', 'electron/discover.cjs', 'electron/engines.cjs', 'electron/hub.cjs', 'electron/privacy.cjs'];
+const OUTSIDE = ['electron/discover.cjs', 'electron/engines.cjs', 'electron/hub.cjs', 'electron/privacy.cjs'];
 
 // Runtime dependencies (shipped inside the app). A new one is reviewed for network use and licence first.
 const RUNTIME_DEPS = ['dompurify', 'marked', 'react', 'react-dom'];

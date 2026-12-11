@@ -2,6 +2,7 @@
 // real sorting and filters, and downloads into a model folder. Every change of words, sort or
 // filter asks Hugging Face again. Works only while Internet access is on; otherwise it says how
 // to turn it on.
+import { PictureKits } from '../images/PictureKits';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DiscoverFilters, DiscoverResult, DiscoverSort, DownloadJob, HubGroup, HubRepo } from '../lmzh';
 import { useInternet } from '../useInternet';
@@ -73,12 +74,12 @@ function JobRow({ j }: { j: DownloadJob }) {
   return (
     <div className={`job-row ${j.state}`}>
       <div className="job-top">
-        <span className="job-name">{j.name}</span>
+        <span className="job-name">{j.kind === 'image' ? `${j.repo} (${j.name.toLowerCase()})` : j.name}</span>
         <span className="row-sub">
           {j.state === 'downloading' && `${gb(j.received)} of ${gb(j.total)}${j.speed > 0 ? ` · ${mbps(j.speed)}` : ''}`}
           {j.state === 'retrying' && `${j.error} ${wait > 0 ? `Next try in ${wait} s.` : 'Trying now…'} ${gb(j.received)} of ${gb(j.total)} kept.`}
           {j.state === 'paused' && j.error}
-          {j.state === 'done' && `Done: saved in ${j.folder}. It is on the Models page now.`}
+          {j.state === 'done' && `Done: saved in ${j.folder}. It is on the ${j.kind === 'image' ? 'Images' : 'Models'} page now.`}
           {j.state === 'cancelled' && 'Cancelled.'}
           {j.state === 'error' && j.error}
         </span>
@@ -161,28 +162,13 @@ function suggest(versions: HubGroup[]): HubGroup | null {
   return [...(sane.length ? sane : tier)].sort((a, b) => b.size - a.size)[0];
 }
 
-// Makers' pictures, kept for this visit (the main process keeps them on disk between visits).
-const avatars = new Map<string, Promise<string>>();
+// Each maker gets a letter tile: its first letter on one of a few calm colours, always the same colour
+// for the same maker. LMZH shows no makers' pictures or logos (nothing is fetched for them).
+const TILE_COLOURS = ['#5b6ee1', '#3f8f7a', '#b0603a', '#8a5bb8', '#3d7fae', '#a8507a', '#6f7f3a', '#5a6578'];
 function Avatar({ owner }: { owner: string }) {
-  const [src, setSrc] = useState('');
-  const [broken, setBroken] = useState(false);
-  useEffect(() => {
-    let live = true;
-    let p = avatars.get(owner);
-    if (!p) {
-      p = window.lmzh.discover.avatar(owner).catch(() => '');
-      avatars.set(owner, p);
-      // No picture this time (a slow connection, say): asked again on the next card or visit, not kept as "none".
-      p.then((s) => { if (!s) avatars.delete(owner); });
-    }
-    p.then((s) => { if (live) setSrc(s); });
-    return () => { live = false; };
-  }, [owner]);
-  // No picture (or not loaded yet): the maker's first letter on a colour of its own.
-  const hue = [...owner].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
-  return src && !broken
-    ? <img className="hub-avatar" src={src} alt="" aria-hidden="true" onError={() => setBroken(true)} />
-    : <span className="hub-avatar letter" aria-hidden="true" style={{ background: `hsl(${hue} 45% 42%)` }}>{(owner[0] || '?').toUpperCase()}</span>;
+  const n = [...owner.toLowerCase()].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const letter = (owner.match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
+  return <span className="hub-avatar letter" aria-hidden="true" style={{ background: TILE_COLOURS[n % TILE_COLOURS.length] }}>{letter}</span>;
 }
 
 function RepoCard({ r, folder, jobs }: { r: HubRepo; folder: string; jobs: DownloadJob[] }) {
@@ -257,8 +243,11 @@ function useAgo(at: number) {
   return s < 10 ? 'just now' : s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
 }
 
-export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void }) {
+export function DiscoverScreen({ onOpenSetting, mode: startMode = 'chat', onOpenImages }: { onOpenSetting: () => void; mode?: 'chat' | 'pictures'; onOpenImages?: () => void }) {
   const net = useInternet();
+  // Chat models (a live Hugging Face search) or picture models for Images (LMZH's own list of kits).
+  const [mode, setMode] = useState<'chat' | 'pictures'>(startMode);
+  useEffect(() => setMode(startMode), [startMode]);
   const [query, setQuery] = useState('');
   const [typed, setTyped] = useState('');
   const [sort, setSort] = useState<DiscoverSort>('downloads');
@@ -305,7 +294,7 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
   // A fresh search on every change of words, sort or filter (a short pause first, so a quick
   // run of changes sends one request); only the newest answer is shown.
   useEffect(() => {
-    if (!net.on) return;
+    if (!net.on || mode === 'pictures') return;
     const n = ++ask.current;
     setLoading(true); setErr('');
     const t = setTimeout(async () => {
@@ -316,7 +305,7 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
       if (n === ask.current) setLoading(false);
     }, 350);
     return () => clearTimeout(t);
-  }, [net.on, query, sort, filters]);
+  }, [net.on, query, sort, filters, mode]);
 
   // How many models the last "load more" added: after one that added none, more pages load only
   // with the button (strict filters would otherwise ask Hugging Face for page after page by itself).
@@ -350,19 +339,46 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
   const moreActive = MORE.filter((f) => filters[f.key] !== 'any').length;
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const folderPicker = (
+    <span className="discover-folder"><span className="row-sub">Save to</span>
+      <Select label="Save to folder" value={folder} onChange={(v) => (v === OTHER ? pickFolder() : chooseFolder(v))}
+        options={[...(folders.length ? folders.map((f) => ({ value: f, label: f })) : [{ value: '', label: 'No folder yet' }]),
+          { value: OTHER, label: 'Choose another folder…' }]} />
+      <button className="btn" onClick={pickFolder} title="Pick any folder on this PC for downloads">Change…</button></span>
+  );
+
   return (
     <div className="page wide discover-page">
       <div className="page-head">
         <div>
           <h2>Discover AI models</h2>
-          <p className="row-sub">Chat models from the Hugging Face Hub that LMZH can run (.gguf files only), with how well each one fits your PC.
-            Each model comes with its own license, shown with it: by downloading one you take on its license. LMZH is not
-            affiliated with Hugging Face, and the models are their makers' work, not LMZH's.</p>
+          {mode === 'chat' ? (
+            <p className="row-sub">Chat models from the Hugging Face Hub that LMZH can run (.gguf files only), with how well each one fits your PC.
+              Each model comes with its own license, shown with it: by downloading one you take on its license. LMZH is not
+              affiliated with Hugging Face, and the models are their makers' work, not LMZH's.</p>
+          ) : (
+            <p className="row-sub">Picture models for Images, chosen by LMZH: each comes from its maker on the Hugging Face Hub with its own license,
+              shown before it downloads. LMZH is not affiliated with Hugging Face or the makers, and the models are their work, not LMZH's.</p>
+          )}
         </div>
         {net.on && <button className="btn turn-off-net" onClick={onOpenSetting} title="Opens Settings › Privacy">Turn off internet access</button>}
       </div>
+      <div className="segmented discover-mode" role="tablist" aria-label="Kind of models">
+        <button role="tab" aria-selected={mode === 'chat'} className={mode === 'chat' ? 'on' : ''} onClick={() => setMode('chat')}>Chat models</button>
+        <button role="tab" aria-selected={mode === 'pictures'} className={mode === 'pictures' ? 'on' : ''} onClick={() => setMode('pictures')}>Picture models <span className="beta-tag">Beta</span></button>
+      </div>
       {!net.on && <OfflineNote onOpenSetting={onOpenSetting} />}
-      {net.on && (
+      {mode === 'pictures' && (
+        <>
+          <section className="card discover-search"><div className="discover-options">
+            <span className="row-sub discover-status">{net.on ? 'Downloads keep working offline once they are done.' : 'Turn on Internet access to download.'}</span>
+            {folderPicker}
+          </div></section>
+          {jobs.some((j) => j.kind === 'image') && <section className="card jobs-card"><div className="row-title">Downloads</div>{jobs.filter((j) => j.kind === 'image').map((j) => <JobRow key={j.id} j={j} />)}</section>}
+          <PictureKits folder={folder} jobs={jobs} online={net.on} onOpenImages={onOpenImages} />
+        </>
+      )}
+      {net.on && mode === 'chat' && (
         <>
           <section className="card discover-search">
             <form className="discover-bar" onSubmit={(e) => { e.preventDefault(); setQuery(typed.trim()); }}>
@@ -408,11 +424,7 @@ export function DiscoverScreen({ onOpenSetting }: { onOpenSetting: () => void })
               <span className="row-sub discover-status" role="status">
                 {loading ? 'Asking Hugging Face…' : res ? `Refreshed ${ago} from Hugging Face · ${res.repos.length} of ${res.checked} models checked match` : ''}
               </span>
-              <span className="discover-folder"><span className="row-sub">Save to</span>
-                <Select label="Save to folder" value={folder} onChange={(v) => (v === OTHER ? pickFolder() : chooseFolder(v))}
-                  options={[...(folders.length ? folders.map((f) => ({ value: f, label: f })) : [{ value: '', label: 'No folder yet' }]),
-                    { value: OTHER, label: 'Choose another folder…' }]} />
-                <button className="btn" onClick={pickFolder} title="Pick any folder on this PC for downloads">Change…</button></span>
+              {folderPicker}
             </div>
             {network && (
               <div className="note warn-note" role="note">

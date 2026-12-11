@@ -56,6 +56,20 @@ contextBridge.exposeInMainWorld('lmzh', {
       return () => ipcRenderer.removeListener('engines:update', h);
     },
   },
+  images: {
+    status: ask('images:status'), setEngine: ask('images:setEngine'), downloadEngine: ask('images:downloadEngine'),
+    removeEngine: ask('images:removeEngine'), config: ask('images:config'), generate: ask('images:generate'), stop: ask('images:stop'),
+    list: ask('images:list'), thumb: ask('images:thumb'), full: ask('images:full'), copy: ask('images:copy'), saveAs: ask('images:saveAs'),
+    remove: ask('images:delete'), removeAll: ask('images:deleteAll'), openFolder: ask('images:openFolder'),
+    catalog: ask('images:catalog'), downloadKit: ask('images:downloadKit'),
+    chatReady: ask('images:chatReady'),
+    upscale: ask('images:upscale'), pickLoraFolder: ask('images:pickLoraFolder'),
+    onProgress: (fn) => {
+      const h = (_e, ev) => fn(ev);
+      ipcRenderer.on('images:progress', h);
+      return () => ipcRenderer.removeListener('images:progress', h);
+    },
+  },
   mcp: {
     status: ask('mcp:status'), add: ask('mcp:add'), remove: ask('mcp:remove'), set: ask('mcp:set'),
     tools: ask('mcp:tools'), allowed: ask('mcp:allowed'), call: ask('mcp:call'), cancel: ask('mcp:cancel'),
@@ -68,7 +82,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   discover: {
     search: ask('discover:search'), query: ask('discover:query'), files: ask('discover:files'), download: ask('discover:download'),
     cancel: ask('discover:cancel'), pause: ask('discover:pause'), resume: ask('discover:resume'), jobs: ask('discover:jobs'),
-    avatar: ask('discover:avatar'), folderInfo: ask('discover:folderInfo'),
+    folderInfo: ask('discover:folderInfo'),
     onProgress: (fn) => {
       const h = (_e, job) => fn(job);
       ipcRenderer.on('discover:progress', h);

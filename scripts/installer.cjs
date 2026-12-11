@@ -1,4 +1,4 @@
-// Builds the LMZH installer: release/LMZH-Setup-<version>.exe. With --arm64: the Windows on ARM
+// Builds the LMZH installer: release/LMZH-<version>-windows-x64-setup.exe. With --arm64: the Windows on ARM
 // installer (beta, engines from bin-arm64). With --linux (run on Linux): an AppImage (beta).
 // 1. build/icon.ico from the app's own drawing (scripts/make-ico.cjs)
 // 2. build-info.json: the project folder (none with --public), so the installed app finds the project's models folder

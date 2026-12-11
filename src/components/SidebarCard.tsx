@@ -5,11 +5,12 @@ import type { ReactNode } from 'react';
 import type { PrefsApi } from '../prefs';
 import { SIDEBAR_TABS } from '../prefs';
 import type { SidebarTab } from '../lmzh';
-import { IconBird, IconCompass, IconCompose, IconCube, IconFolder, IconSearch, IconServer, IconSliders, IconArrowUp, IconArrowDown } from './Icons';
+import { IconBird, IconCompass, IconCompose, IconCube, IconFolder, IconSearch, IconServer, IconSliders, IconArrowUp, IconArrowDown, IconImage } from './Icons';
 
 export const TAB_INFO: Record<SidebarTab, { label: string; icon: ReactNode }> = {
   newchat: { label: 'New chat', icon: <IconCompose /> },
   search: { label: 'Search', icon: <IconSearch /> },
+  images: { label: 'Images', icon: <IconImage /> },
   projects: { label: 'Projects', icon: <IconFolder /> },
   models: { label: 'Models', icon: <IconCube /> },
   discover: { label: 'Discover', icon: <IconCompass /> },

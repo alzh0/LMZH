@@ -97,23 +97,38 @@ function readGguf(file) {
     // A damaged list keeps the values but no types (half-read entries would be guesses): the engine
     // then gives its own reason when it loads.
     let types = new Set();
-    try { readTensorTypes(r, tensorCount, types); } catch { types = new Set(); }
-    return { version, values, tensorTypes: [...types].sort((a, b) => a - b) };
+    const names = { sample: [], shapes: {} };
+    try { readTensorTypes(r, tensorCount, types, names); } catch { types = new Set(); }
+    return { version, values, tensorTypes: [...types].sort((a, b) => a - b), tensorCount, tensorNames: names.sample, tensorShapes: names.shapes };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-/** Reads the tensor list's entries (name, dimensions, type, data offset) and keeps each type. */
-function readTensorTypes(r, tensorCount, types) {
+// Picture models (stable-diffusion.cpp's GGUFs) carry no values, only tensors: a few names and the
+// shape of these tensors tell which model a file is (see imageKits.cjs).
+const NAME_SAMPLE = 64;
+const SHAPE_NAMES = new Set(['txt_in.weight', 'cap_embedder.1.weight', 'context_embedder.weight', 'img_in.weight']);
+
+/**
+ * Reads the tensor list's entries (name, dimensions, type, data offset) and keeps each type, the first
+ * names and the shape of a few known tensors.
+ */
+function readTensorTypes(r, tensorCount, types, names = { sample: [], shapes: {} }) {
   if (tensorCount > MAX_TENSORS) throw new Error('Too many GGUF tensors');
   for (let i = 0; i < tensorCount; i++) {
     const n = r.u64();
     if (n > MAX_STR) throw new Error('GGUF tensor name too long');
-    r.skip(n);
+    const o = r.take(n);
+    const name = n <= 200 ? r.buf.toString('utf8', o, o + n) : '';
+    if (names.sample.length < NAME_SAMPLE && name) names.sample.push(name);
     const dims = r.u32();
     if (dims > MAX_DIMS) throw new Error('GGUF tensor has too many dimensions');
-    r.skip(8 * dims);
+    if (SHAPE_NAMES.has(name)) {
+      const shape = [];
+      for (let d = 0; d < dims; d++) shape.push(r.u64());
+      names.shapes[name] = shape;
+    } else r.skip(8 * dims);
     types.add(r.u32());
     r.skip(8);
   }

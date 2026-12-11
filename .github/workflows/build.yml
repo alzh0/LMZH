@@ -4,10 +4,11 @@
 # download on the run's page for 14 days.
 #
 # Started by hand only: Actions › Build installers › Run workflow, with the version from package.json.
-# With "Make a draft release" ticked, a last job puts every installer on a DRAFT GitHub release, twice
-# (LMZH-Setup-0.2.1.exe and LMZH-Setup.exe, so the website's fixed download links keep working), with
-# SHA256SUMS-<version>.txt and the notes from CHANGELOG.md. Nothing is public until the draft is
-# published by hand on GitHub's Releases page.
+# With "Make a draft release" ticked, a last job puts the installers on a DRAFT GitHub release
+# (LMZH-<version>-windows-x64-setup.exe, LMZH-<version>-windows-arm64-beta-setup.exe,
+# LMZH-<version>-linux-x64-beta.AppImage) with SHA256SUMS-<version>.txt and the notes from CHANGELOG.md,
+# and lists the lmzh.app download redirects for that version in the run's summary. Nothing is public
+# until the draft is published by hand on GitHub's Releases page.
 #
 # Code signing (once the SignPath Foundation has approved the project): set the repository variables
 # SIGNPATH_ENABLED=true, SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG (and, if SignPath names them
@@ -98,7 +99,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: LMZH-windows-${{ matrix.arch }}
-          path: release/LMZH-Setup-*.exe
+          path: release/LMZH-*-setup.exe
           if-no-files-found: error
           retention-days: 14
       - name: Sign (SignPath Foundation, manual approval there)
@@ -161,7 +162,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: LMZH-linux-x64
-          path: release/LMZH-*.AppImage
+          path: release/LMZH-*-linux-x64-beta.AppImage
           if-no-files-found: error
           retention-days: 14
 
@@ -193,12 +194,13 @@ jobs:
             test -d "built/LMZH-windows-$arch-signed" || { echo "No signed installer for $arch"; exit 1; }
             rm -rf "built/LMZH-windows-$arch"
           done
-      - name: Each installer with and without its version, and SHA256SUMS
+      - name: The installers and SHA256SUMS
         env:
           VERSION: ${{ inputs.version }}
         run: |
           node scripts/release-files.cjs "$VERSION" built upload
           node scripts/release-files.cjs notes "$VERSION" > notes.md
+          node scripts/release-files.cjs redirects "$VERSION" >> "$GITHUB_STEP_SUMMARY"
           ls -l upload
       - name: Make the draft release (replaces an earlier draft of this version, never a published release)
         env:

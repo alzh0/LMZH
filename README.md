@@ -121,7 +121,7 @@ can be used.
 
 ## Quick start
 
-1. **Install.** Download `LMZH-Setup-<version>.exe` from [Releases](https://github.com/alzh0/LMZH/releases/latest) and run it. It installs for
+1. **Install.** Download `LMZH-<version>-windows-x64-setup.exe` from [Releases](https://github.com/alzh0/LMZH/releases/latest) and run it. It installs for
    your Windows user only, with no admin prompt.
 2. **Add a model.** On the Models page, add the folder where you keep your `.gguf` files, or turn on
    Internet access for a moment and find one in Discover. Will it fit? shows how each one would run.
@@ -138,9 +138,12 @@ from this repository (see the [code signing policy](#code-signing-policy)).
 
 | System | File | Notes |
 | :-- | :-- | :-- |
-| **Windows 10 and 11**, 64-bit | `LMZH-Setup-<version>.exe` | Installs for your user only, with no admin prompt, and adds a Start menu entry and a desktop shortcut. |
-| **Windows 11 on ARM** | `LMZH-Setup-<version>-arm64-beta.exe` | Beta. The skill scanner runs as an x64 program. |
-| **Linux**, x86-64 | `LMZH-<version>-x86_64.AppImage` | Beta. Make it executable and run it. |
+| **Windows 10 and 11**, 64-bit | `LMZH-<version>-windows-x64-setup.exe` | Installs for your user only, with no admin prompt, and adds a Start menu entry and a desktop shortcut. |
+| **Windows 11 on ARM** | `LMZH-<version>-windows-arm64-beta-setup.exe` | Beta. The skill scanner runs as an x64 program. |
+| **Linux**, x86-64 | `LMZH-<version>-linux-x64-beta.AppImage` | Beta. Make it executable and run it. |
+
+Releases up to 0.2.1 used the older names `LMZH-Setup-<version>.exe` and `LMZH-Setup-<version>-arm64-beta.exe`.
+Each release lists every file's SHA-256 in `SHA256SUMS-<version>.txt`.
 
 > [!NOTE]
 > Beta builds have not yet been tested on real hardware of their kind. Please report what you find with
@@ -200,6 +203,18 @@ LMZH picks the engine for your hardware by itself:
   unless you choose "Run while offline" for one.
 - The NVIDIA SkillSpector scanner checks every skill and tool server you add, on your PC, before it can
   be used.
+
+### Images (beta)
+
+- Make pictures on your PC with an open picture model (FLUX.2 [klein] 4B, Z-Image Turbo, SDXL and others), run
+  by [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), which downloads when you ask.
+- Ask for a picture in a chat: the chat model writes the prompt, you see it and may change it before anything is
+  made. Or type `/image` and your own words.
+- Start from a picture (vary it, or edit it with FLUX.2 [klein]), enlarge pictures 2× or 4×, and add styles (LoRA).
+- Prompts and pictures stay on your PC. Every picture carries a machine-readable "AI-generated" mark; your prompt
+  goes into the file only if you turn that on.
+- Picture models are separate downloads under their own licenses, shown before you download them. You are
+  responsible for the pictures you make and how you use them.
 
 ### For developers
 

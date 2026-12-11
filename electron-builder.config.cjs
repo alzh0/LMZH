@@ -89,7 +89,7 @@ module.exports = {
     icon: 'build/icon.png',
     category: 'Utility',
     executableName: 'lmzh',
-    artifactName: 'LMZH-${version}-x86_64.AppImage',
+    artifactName: 'LMZH-${version}-linux-x64-beta.AppImage',
     extraResources: [
       { from: 'bin/llama-vulkan', to: 'bin/llama-vulkan', filter: ENGINE_FILES },
       { from: 'bin/llama-cpu', to: 'bin/llama-cpu', filter: ENGINE_FILES },
@@ -116,6 +116,6 @@ module.exports = {
     installerIcon: 'build/icon.ico',
     uninstallerIcon: 'build/icon.ico',
     include: 'build/installer.nsh',
-    artifactName: ARM ? 'LMZH-Setup-${version}-arm64-beta.exe' : 'LMZH-Setup-${version}.exe',
+    artifactName: ARM ? 'LMZH-${version}-windows-arm64-beta-setup.exe' : 'LMZH-${version}-windows-x64-setup.exe',
   },
 };

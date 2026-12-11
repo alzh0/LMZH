@@ -363,6 +363,67 @@ function wire() {
   ipcMain.handle('engines:cancel', () => engines.cancel());
   ipcMain.handle('engines:remove', (_e, id) => engines.remove(String(id)));
   engines.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engines:update', job); });
+  // Images (beta): the picture engine, picture models, making pictures, and the saved pictures.
+  const imageEngine = require('./imageEngine.cjs');
+  const images = require('./images.cjs');
+  ipcMain.handle('images:status', () => imageEngine.status());
+  ipcMain.handle('images:setEngine', (_e, choice) => engines.imageSet(String(choice || 'auto')));
+  ipcMain.handle('images:downloadEngine', (_e, id) => engines.download(String(id || ''), 'image'));
+  ipcMain.handle('images:removeEngine', (_e, id) => imageEngine.removeEngine(String(id || '')));
+  ipcMain.handle('images:config', (_e, patch) => imageEngine.setConfig(patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('images:generate', (_e, req) => imageEngine.generate(req && typeof req === 'object' ? req : {}));
+  ipcMain.handle('images:stop', () => imageEngine.stop());
+  ipcMain.handle('images:chatReady', () => imageEngine.chatReady());
+  ipcMain.handle('images:upscale', (_e, id, factor) => imageEngine.upscale(String(id || ''), Number(factor) === 2 ? 2 : 4));
+  ipcMain.handle('images:pickLoraFolder', async (e) => {
+    if (process.env.LMZH_SELFTEST) return imageEngine.config();
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), { title: 'Choose your styles (LoRA) folder', properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return imageEngine.config();
+    return imageEngine.setConfig({ loraFolder: r.filePaths[0] }, true);
+  });
+  // Picture models in Discover: the offered kits with how each fits this PC and whether it is already here.
+  ipcMain.handle('images:catalog', async () => {
+    const catalog = require('./imageCatalog.cjs');
+    const hw = await hardware.specs();
+    const found = require('./imageKits.cjs').list(settings.get().modelFolders).filter((k) => !k.missing.length);
+    const folders = settings.get().modelFolders;
+    return catalog.list().map((k) => ({
+      ...k,
+      installed: found.some((f) => f.family === k.family),
+      versions: k.versions.map((v) => {
+        const parts = catalog.find(k.id, v.id).version;
+        return { ...v, fit: catalog.fit(v.size, hw), downloaded: folders.some((f) => catalog.presentIn(path.join(f, parts.folder), parts.parts)) };
+      }),
+    }));
+  });
+  ipcMain.handle('images:downloadKit', (_e, kit, version, folder) => discover.downloadKit(String(kit || ''), String(version || ''), String(folder || '')));
+  ipcMain.handle('images:list', () => images.list());
+  ipcMain.handle('images:thumb', (_e, id) => images.thumbUrl(String(id || '')));
+  ipcMain.handle('images:full', (_e, id) => images.fullUrl(String(id || '')));
+  ipcMain.handle('images:copy', (_e, id) => {
+    const { nativeImage } = require('electron');
+    clipboard.writeImage(nativeImage.createFromBuffer(images.bytes(String(id || ''))));
+    return true;
+  });
+  ipcMain.handle('images:saveAs', async (e, id) => {
+    const data = images.bytes(String(id || ''));
+    if (process.env.LMZH_SELFTEST) return { saved: false };
+    const r = await dialog.showSaveDialog(BrowserWindow.fromWebContents(e.sender), {
+      title: 'Save picture', defaultPath: path.join(require('electron').app.getPath('pictures'), `LMZH ${String(id).slice(0, 15)}.png`),
+      filters: [{ name: 'PNG picture', extensions: ['png'] }],
+    });
+    if (r.canceled || !r.filePath) return { saved: false };
+    fs.writeFileSync(r.filePath, data);
+    return { saved: true, file: r.filePath };
+  });
+  ipcMain.handle('images:delete', (_e, id) => images.remove(String(id || '')));
+  ipcMain.handle('images:deleteAll', () => images.removeAll());
+  ipcMain.handle('images:openFolder', () => {
+    if (process.env.LMZH_SELFTEST) return true;
+    fs.mkdirSync(images.root(), { recursive: true });
+    return require('electron').shell.openPath(images.root()).then((err) => !err);
+  });
+  imageEngine.onProgress((ev) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('images:progress', ev); });
   ipcMain.handle('mcp:remove', (_e, id) => mcp.remove(String(id || '')));
   ipcMain.handle('mcp:set', (e, patch) => mcp.set(patch && typeof patch === 'object' ? patch : {}, BrowserWindow.fromWebContents(e.sender)));
   ipcMain.handle('mcp:tools', () => mcp.tools().map(({ key, serverName, tool, spec }) => ({ key, serverName, tool, spec })));
@@ -383,7 +444,6 @@ function wire() {
     if (!settings.get().modelFolders.includes(f)) return { network: false };
     return { network: f.startsWith('\\') || !fileaccess.localPath(path.join(f, 'x.gguf')) };
   });
-  ipcMain.handle('discover:avatar', (_e, name) => require('./avatars.cjs').get(String(name || '')));
   ipcMain.handle('discover:jobs', () => discover.list());
   discover.init();
   discover.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('discover:progress', job); });

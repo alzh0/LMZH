@@ -10,7 +10,7 @@ export const BUILT_IN_STYLES: ChatStyle[] = [
   { id: 'formal', name: 'Formal', instructions: 'Write in a clear, formal and professional tone, in well-organised paragraphs.' },
 ];
 
-export const SIDEBAR_TABS: SidebarTab[] = ['newchat', 'search', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'];
+export const SIDEBAR_TABS: SidebarTab[] = ['newchat', 'search', 'images', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'];
 const EMPTY: Prefs = { name: '', preferences: '', style: 'normal', styles: [], chatFont: 'default', thinking: true, typoHelp: true,
   sidebar: { order: SIDEBAR_TABS, hidden: [] } };
 

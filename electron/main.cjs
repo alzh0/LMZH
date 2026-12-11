@@ -191,6 +191,6 @@ app.on('will-quit', () => {
   if (!firstInstance) return; // a second start that only showed the running LMZH
   const steps = [() => require('./discover.cjs').stopAll(), () => require('./engines.cjs').cleanLeftovers(), () => engine.stop(),
     () => require('./slots.cjs').unloadAll(), () => require('./colibri.cjs').stop(), () => require('./apiServer.cjs').stop(),
-    () => require('./helper.cjs').stop(), () => require('./mcp.cjs').stopAll()];
+    () => require('./helper.cjs').stop(), () => require('./mcp.cjs').stopAll(), () => require('./imageEngine.cjs').stopServer()];
   for (const step of steps) { try { step(); } catch { /* the next step still runs */ } }
 });

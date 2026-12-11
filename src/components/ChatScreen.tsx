@@ -37,12 +37,13 @@ function hintFor(engine: EngineState): string {
 
 type Props = {
   engine: EngineState; chat: ReturnType<typeof useChat>; models: ModelsApi;
+  onImages?: () => void; // opens the Images page (a picture made in the chat)
   onManage: () => void; onModelSettings: () => void; onPrivacy: () => void; onFileSetting?: () => void; onPrivacyProof?: () => void; onSaveDefault: (s: ChatSettings) => Promise<void>; presets: PresetsApi; prefs: PrefsApi;
   project: { id: string; name: string } | null; onOpenProject: (id: string) => void; title: string;
   onSkills: () => void; onListChanged: () => void; onReport?: () => void;
 };
 
-export function ChatScreen({ engine, chat, models, onManage, onModelSettings, onPrivacy, onFileSetting, onPrivacyProof, onSaveDefault, presets, prefs, project, onOpenProject, title, onSkills, onListChanged, onReport }: Props) {
+export function ChatScreen({ engine, chat, models, onManage, onModelSettings, onPrivacy, onFileSetting, onPrivacyProof, onSaveDefault, presets, prefs, project, onOpenProject, title, onSkills, onListChanged, onReport, onImages }: Props) {
   const [panel, setPanel] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [notice, setNotice] = useState('');
@@ -122,7 +123,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
           ))}
         </div>
       )}
-      <Composer ready={engine.status === 'ready' || autoReady || !!engine.idleUnloaded} busy={chat.busy} hint={engine.status !== 'ready' && autoReady ? 'Auto switch loads the right model when you send.' : engine.idleUnloaded ? `${engine.idleUnloaded.name} was unloaded after ${engine.idleUnloaded.minutes} minutes idle. It loads again when you send.` : hintFor(engine)} hintError={engine.status === 'error'}
+      <Composer ready={engine.status === 'ready' || autoReady || !!engine.idleUnloaded} busy={chat.busy} hint={engine.status !== 'ready' && autoReady ? 'Auto switch loads the right model when you send.' : engine.idleUnloaded ? (engine.idleUnloaded.reason === 'images' ? `${engine.idleUnloaded.name} was unloaded to make pictures. It loads again when you send.` : `${engine.idleUnloaded.name} was unloaded after ${engine.idleUnloaded.minutes} minutes idle. It loads again when you send.`) : hintFor(engine)} hintError={engine.status === 'error'}
         onSend={(t, a) => { setNotice(''); setCmdNote(null); chat.send(t, a); }} onStop={chat.stop} onCommand={onCommand}
         attachments={attachments} onAttachments={setAttachments} notice={notice} placeholder={empty ? 'Type a message' : 'Write a reply'}
         thinking={prefs.prefs.thinking} onThinking={(on) => prefs.set({ thinking: on })}
@@ -168,7 +169,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
                 canAct: (engine.status === 'ready' || autoReady || !!engine.idleUnloaded) && !chat.busy,
                 free: !chat.busy,
                 onRetry: () => chat.retry(i), onEdit: (t) => chat.edit(i, t), onVersion: (k) => chat.showVersion(i, k), showEnergy: power.price.show,
-                onFiles: chat.answerFiles, onFileSetting: onFileSetting ?? onPrivacy, onTool: chat.answerTool, pinned: chat.pinned, onPin: chat.setPin,
+                onFiles: chat.answerFiles, onFileSetting: onFileSetting ?? onPrivacy, onTool: chat.answerTool, onOpenImages: onImages, pinned: chat.pinned, onPin: chat.setPin,
                 onBranch: m.role === 'assistant' && m.status !== 'streaming' ? () => { chat.branchFrom(i).then(() => onListChanged()); } : undefined,
               }} />
             ))}</div>

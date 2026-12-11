@@ -8,12 +8,13 @@ import { applyTheme, savedTheme, type ThemeChoice } from '../theme';
 import { useInternet } from '../useInternet';
 import { BUILT_IN_STYLES, type PrefsApi } from '../prefs';
 import type { ChatFont, ChatStyle, DesktopStatus } from '../lmzh';
-import { IconCube, IconHelp, IconMonitor, IconPalette, IconPen, IconSearch, IconShield, IconUser, IconX } from './Icons';
+import { IconImage, IconCube, IconHelp, IconMonitor, IconPalette, IconPen, IconSearch, IconShield, IconUser, IconX } from './Icons';
 import { AutoSwitchCard } from '../models/AutoSwitchCard';
 import { PrivacyCard } from './PrivacyCard';
 import { PowerPriceRow } from '../models/PowerCard';
 import { HelperCard } from '../models/HelperCard';
 import { SidebarCard } from './SidebarCard';
+import { ImagesSettings } from '../images/ImagesSettings';
 
 const FONTS: { id: ChatFont; label: string }[] = [
   { id: 'default', label: 'Default' }, { id: 'sans', label: 'Inter' },
@@ -123,6 +124,7 @@ const SECTIONS = [
   { id: 'appearance', label: 'Appearance', icon: <IconPalette />, words: 'theme colours colors light dark windows chat font dyslexia serif sans sidebar tabs menu order hide show places' },
   { id: 'styles', label: 'Styles', icon: <IconPen />, words: 'style normal concise explanatory formal create writing' },
   { id: 'models', label: 'Models', icon: <IconCube />, words: 'auto model switch quick strong helper ai power heat energy electricity price cost idle unload free graphics spill spilling ram system memory graphics vram' },
+  { id: 'images', label: 'Images', icon: <IconImage />, words: 'images pictures picture engine stable diffusion keep loaded prompt inside file ai generated mark label delete pictures folder unload beta' },
   { id: 'desktop', label: 'Desktop app', icon: <IconMonitor />, words: 'login startup quick entry hotkey tray zoom keyboard shortcuts' },
   { id: 'privacy', label: 'Privacy', icon: <IconShield />, words: 'internet access offline online connections export data backup proof check network traffic seal allow files reading folders' },
   { id: 'help', label: 'Help', icon: <IconHelp />, words: 'report a problem bug issue github version about support' },
@@ -319,6 +321,13 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
                 <HelperCard Switch={Switch} />
                 <AutoSwitchCard Switch={Switch} />
                 <div className="card"><PowerPriceRow Switch={Switch} /></div>
+              </section>
+            )}
+
+            {shown('images') && (
+              <section className="settings-section" id="settings-images">
+                <h3>Images <span className="beta-tag">Beta</span></h3>
+                <ImagesSettings Switch={Switch} />
               </section>
             )}
 

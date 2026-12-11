@@ -15,7 +15,12 @@ test('every place once, unknown ones dropped, in the usual order by default', ()
 
 test('a layout saved before New chat and Search joined keeps its order, with them back at the top', () => {
   const old = { order: ['discover', 'projects', 'models', 'skills', 'colibri', 'server'], hidden: ['colibri'] };
-  assert.deepStrictEqual(cleanSidebar(old).order, ['newchat', 'search', 'discover', 'projects', 'models', 'skills', 'colibri', 'server']);
-  const moved = { order: ['projects', 'search', 'models', 'discover', 'skills', 'colibri', 'server', 'newchat'], hidden: ['newchat'] };
+  assert.deepStrictEqual(cleanSidebar(old).order, ['newchat', 'search', 'images', 'discover', 'projects', 'models', 'skills', 'colibri', 'server']);
+  const moved = { order: ['projects', 'search', 'images', 'models', 'discover', 'skills', 'colibri', 'server', 'newchat'], hidden: ['newchat'] };
   assert.deepStrictEqual(cleanSidebar(moved), moved, 'a layout that has them is kept as it is');
+});
+
+test('a layout saved before Images joined gets it right after Search, where it usually is', () => {
+  const before = { order: ['newchat', 'search', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'], hidden: ['server'] };
+  assert.deepStrictEqual(cleanSidebar(before), { order: ['newchat', 'search', 'images', 'projects', 'models', 'discover', 'skills', 'colibri', 'server'], hidden: ['server'] });
 });

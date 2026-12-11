@@ -1,13 +1,13 @@
 // The engines LMZH started, by process id, kept in a small file in the data folder. If LMZH ends
 // without closing them (a crash, or ended from Task Manager), the next start finds and ends them, so
-// they do not keep holding graphics memory. Only llama.cpp's own programs are ever ended.
+// they do not keep holding graphics memory. Only llama.cpp's and stable-diffusion.cpp's own programs are ever ended.
 const { app } = require('electron');
 const { sysProgram } = require('./sysprog.cjs');
 const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const NAMES = ['llama-server', 'llama-fit-params'];
+const NAMES = ['llama-server', 'llama-fit-params', 'sd-server', 'sd-cli'];
 const file = () => path.join(app.getPath('userData'), 'engines-running.json');
 const running = new Set();
 

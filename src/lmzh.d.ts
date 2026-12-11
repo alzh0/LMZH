@@ -23,7 +23,7 @@ export type EngineState = {
   /** The context was lowered to this so the model fits in graphics memory. */
   contextLowered?: number;
   /** Auto-unload freed the graphics card: the model it was, loaded again by the next message. */
-  idleUnloaded?: { file: string; name: string; minutes: number } | null;
+  idleUnloaded?: { file: string; name: string; minutes: number; reason?: 'images' } | null;
 };
 
 export type MemoryPlan = { gpuLayers: number; splitLayers: number; gpuMB: number; hostMB: number; freeMB: number };
@@ -56,12 +56,50 @@ export type ModelEntry = {
 export type ExtraModel = { file: string; name: string; status: 'idle' | 'loading' | 'ready' | 'error' | 'risky'; error: string; phase?: string; context?: number; vision?: boolean };
 export type HubItem = { id: string; kind: 'preset' | 'skill'; name: string; description: string; author: string };
 export type EngineId = 'cuda' | 'rocm' | 'sycl' | 'vulkan' | 'cpu';
-export type EngineJob = { id: EngineId; received: number; total: number; state: 'downloading' | 'unpacking' | 'done' | 'error' | 'cancelled'; error: string };
+export type EngineJob = { kind?: 'chat' | 'image'; id: EngineId; received: number; total: number; state: 'downloading' | 'unpacking' | 'done' | 'error' | 'cancelled'; error: string };
 export type EnginesStatus = {
   choice: 'auto' | EngineId; auto: EngineId; using: EngineId; suggest: '' | EngineId;
   gpus: { name: string; vendor: 'nvidia' | 'amd' | 'intel' | 'other'; integrated: boolean; driver: string }[];
   engines: { id: EngineId; label: string; beta: boolean; installed: boolean; download: number; downloaded: boolean }[];
   job: EngineJob | null;
+};
+/** Images (beta): the picture engines, picture-model kits, settings and saved pictures. */
+export type ImageEngineId = 'cuda' | 'rocm' | 'vulkan' | 'cpu';
+export type ImageEngineStatus = {
+  choice: 'auto' | ImageEngineId; auto: '' | ImageEngineId; using: '' | ImageEngineId; suggest: '' | ImageEngineId;
+  engines: { id: ImageEngineId; label: string; beta: boolean; installed: boolean; download: number; downloaded: boolean }[];
+  job: (Omit<EngineJob, 'id'> & { id: ImageEngineId }) | null;
+};
+export type ImageLicense = { id: string; name: string; summary: string; commercial: boolean };
+export type ImageKit = {
+  id: string; label: string; name: string; family: string; license: ImageLicense; negative: boolean; missing: string[]; size: number;
+  folder: string; fit: { level: 'fits' | 'partly' | 'slow' | 'no'; needBytes: number } | null;
+  defaults: { steps: number; cfg: number; sampler: string; scheduler: string; distilled?: number };
+};
+export type ImagesConfig = { engine: string; keepLoaded: number; promptInFile: boolean; unloadChat: 'ask' | 'always'; memorySavers: 'auto' | 'on' | 'off'; kit: string; chatPictures: boolean; chatKit: string; loraFolder: string };
+export type ImagesStatus = {
+  engine: ImageEngineStatus; kits: ImageKit[]; config: ImagesConfig; running: boolean; busy: boolean;
+  limits: { minSide: number; maxSide: number; maxSteps: number; maxCount: number; maxPrompt: number; maxCfg: number };
+  upscaler: string; loras: { name: string; size: number }[];
+};
+export type ImageRequest = { kit: string; prompt: string; negative?: string; width: number; height: number; steps: number; cfg: number; seed: number; count: number; unloadChat?: boolean; inChat?: boolean; shape?: 'square' | 'portrait' | 'landscape';
+  /** Start from a saved picture (id) or a picked one (data: URL); "edit" keeps it as a reference (FLUX.2), "vary" redraws it. */
+  start?: { id?: string; data?: string }; startMode?: 'vary' | 'edit'; strength?: number;
+  /** Styles (LoRA files in the chosen folder), by name, with their weight. */
+  loras?: { name: string; weight: number }[] };
+export type PictureRecord = {
+  id: string; created: string; prompt: string; negative: string; width: number; height: number; steps: number; cfg: number; seed: number;
+  kit: { label: string; name: string; family: string; license: string }; engine: string; ms: number; promptInFile: boolean; bytes: number;
+  upscaled?: string; from?: string; started?: 'vary' | 'edit'; styles?: string[];
+};
+export type ImageResult = { pictures: PictureRecord[]; stopped?: boolean; savers?: boolean; kit?: string; needsUnload?: { freeGiB: number; model: string } };
+export type ImageProgress = { state: 'starting' | 'working' | 'done' | 'stopped' | 'error'; stage?: string; step?: number; total?: number; pass?: number; count?: number; elapsedMs?: number; preview?: string; error?: string };
+
+export type ImageCatalogKit = {
+  id: string; family: string; label: string; maker: string; blurb: string; license: { id: string; name: string; summary: string }; commercial: boolean;
+  rules: string; gated: { page: string; note: string } | null; installed: boolean;
+  versions: { id: string; label: string; size: number; downloaded: boolean; fit: { level: 'fits' | 'partly' | 'slow' | 'no'; needBytes: number };
+    parts: { role: 'model' | 'text' | 'vae'; file: string; repo: string; owner: string; size: number; license: { id: string; name: string; summary: string } }[] }[];
 };
 export type ToolsRating = { level: 'good' | 'ok' | 'weak' | 'none' | 'unknown'; note: string };
 
@@ -105,8 +143,10 @@ export type McpStatus = { on: boolean; servers: McpServer[] };
 export type McpTool = { key: string; serverName: string; tool: string; spec: { type: 'function'; function: { name: string; description: string; parameters: unknown } } };
 /** One tool use inside a reply (a skill read or an MCP tool), shown under the reply. */
 export type ToolUse = {
-  id: string; kind: 'skill' | 'tool'; name: string; label: string; args: string;
+  id: string; kind: 'skill' | 'tool' | 'image'; name: string; label: string; args: string;
   status: 'asking' | 'running' | 'done' | 'denied' | 'error'; result?: string;
+  /** A picture made in the chat (Images): the saved pictures' ids, and the progress while it is made. */
+  pictures?: string[]; progress?: string;
 };
 
 export type HubModel = { id: string; downloads: number; likes: number; license: string; updated: string; created: string; task: string; moe: boolean };
@@ -117,7 +157,7 @@ export type DiscoverFilters = { fit: string; size: string; quant: string; licens
 export type HubFile = { name: string; size: number; sha256: string };
 export type HubGroup = { name: string; files: HubFile[]; size: number; kind: 'model' | 'addon'; quant: string; fit?: FitVerdict; colibri?: boolean; moe?: boolean };
 export type HubFiles = { id: string; license: string; gated: boolean; downloads: number; params: number; arch: string; moe: boolean; skipped: number; groups: HubGroup[] };
-export type DownloadJob = { id: number; repo: string; name: string; total: number; received: number; state: 'downloading' | 'retrying' | 'paused' | 'done' | 'error' | 'cancelled'; error: string; folder: string; speed: number; /** When the next try starts (retrying only), ms since 1970. */ retryAt: number };
+export type DownloadJob = { id: number; repo: string; name: string; /** 'image' for a picture-model kit (repo is then the kit's name). */ kind?: 'chat' | 'image'; kit?: string; total: number; received: number; state: 'downloading' | 'retrying' | 'paused' | 'done' | 'error' | 'cancelled'; error: string; folder: string; speed: number; /** When the next try starts (retrying only), ms since 1970. */ retryAt: number };
 
 export type HelperStatus = { on: boolean; installed: boolean; state: 'off' | 'starting' | 'ready' | 'error' | 'missing'; error: string };
 
@@ -172,7 +212,7 @@ export type ServerLogEntry = { time: number; method: string; path: string; statu
 export type ChatStyle = { id: string; name: string; instructions: string };
 export type ChatFont = 'default' | 'sans' | 'system' | 'dyslexic';
 /** What applies to every chat. `style` is a built-in id or one of `styles`. */
-export type SidebarTab = 'newchat' | 'search' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
+export type SidebarTab = 'newchat' | 'search' | 'images' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
 export type SidebarLayout = { order: SidebarTab[]; hidden: SidebarTab[] };
 export type Prefs = { name: string; preferences: string; style: string; styles: ChatStyle[]; chatFont: ChatFont; thinking: boolean;
   /** Tell models the user may misspell words, so they read "kideny" as kidney (on by default). */ typoHelp: boolean;
@@ -262,6 +302,33 @@ declare global {
       /** "Allow spilling to RAM": off by default (models stay in graphics memory only). */
       spill: { get: () => Promise<boolean>; set: (on: boolean) => Promise<boolean> };
       /** Which llama.cpp engine runs the models (Automatic picks by hardware); AMD and Intel Arc engines download on request. */
+      images: {
+        status: () => Promise<ImagesStatus>;
+        setEngine: (choice: 'auto' | ImageEngineId) => Promise<ImageEngineStatus>;
+        downloadEngine: (id: ImageEngineId) => Promise<ImageEngineStatus>;
+        removeEngine: (id: ImageEngineId) => Promise<ImageEngineStatus>;
+        config: (patch: Partial<ImagesConfig>) => Promise<ImagesConfig>;
+        generate: (req: ImageRequest) => Promise<ImageResult>;
+        stop: () => Promise<boolean>;
+        list: () => Promise<PictureRecord[]>;
+        thumb: (id: string) => Promise<string>;
+        full: (id: string) => Promise<string>;
+        copy: (id: string) => Promise<boolean>;
+        saveAs: (id: string) => Promise<{ saved: boolean; file?: string }>;
+        remove: (id: string) => Promise<boolean>;
+        removeAll: () => Promise<number>;
+        openFolder: () => Promise<boolean>;
+        /** The picture models Discover offers, with their parts, licenses, fit and whether they are here already. */
+        catalog: () => Promise<ImageCatalogKit[]>;
+        /** Whether a chat can offer to make a picture now, and with which picture model. */
+        chatReady: () => Promise<{ ready: boolean; kit: string }>;
+        /** Makes a saved picture 2 or 4 times bigger (a new picture). */
+        upscale: (id: string, factor: 2 | 4) => Promise<ImageResult>;
+        pickLoraFolder: () => Promise<ImagesConfig>;
+        /** Downloads every part of a kit version into one of the model folders (a Discover download job). */
+        downloadKit: (kit: string, version: string, folder: string) => Promise<DownloadJob>;
+        onProgress: (fn: (ev: ImageProgress) => void) => () => void;
+      };
       engines: {
         status: () => Promise<EnginesStatus>;
         set: (choice: 'auto' | EngineId) => Promise<EnginesStatus>;
@@ -298,8 +365,6 @@ declare global {
         /** Continues a paused download from the bytes already saved (or tries a failed one again; or, while waiting, tries now). */
         resume: (id: number) => Promise<DownloadJob>;
         jobs: () => Promise<DownloadJob[]>;
-        /** The maker's picture as a data: URL ('' when there is none); fetched only with Internet access on, then kept on this PC. */
-        avatar: (name: string) => Promise<string>;
         /** Whether one of the model folders is on a network or shared drive. */
         folderInfo: (folder: string) => Promise<{ network: boolean }>;
         onProgress: (fn: (job: DownloadJob) => void) => () => void;

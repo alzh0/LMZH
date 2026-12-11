@@ -52,6 +52,9 @@ async function search(words, limit = 30, sort = 'downloads', server = {}) {
     id: m.id, downloads: m.downloads || 0, likes: m.likes || 0,
     license: licenseOf(m.tags), updated: m.lastModified || m.createdAt || '', created: m.createdAt || '',
     task: m.pipeline_tag || '', moe: !!moeInfo(m.id),
+    // Picture models (Images has its own list): never offered here as chat models, and never downloaded
+    // from a copy of a model whose maker gates it.
+    picture: ['text-to-image', 'image-to-image'].includes(m.pipeline_tag) || (m.tags || []).includes('image-generation'),
   }));
 }
 
@@ -75,7 +78,7 @@ async function query(opts = {}) {
       license: ['apache-2.0', 'mit'].includes(f.license) ? f.license : '',
       task: f.task === 'vision' ? 'image-text-to-text' : '',
     };
-    const list = await search(words, 100, filter.apiSort(sort), server);
+    const list = (await search(words, 100, filter.apiSort(sort), server)).filter((r) => !r.picture);
     session = { token: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now(), list, read: [], next: 0 };
   }
   const s = session;
@@ -243,24 +246,28 @@ async function run(job) {
   try {
     let base = 0; // bytes of the files already complete
     for (const f of list) {
-      const dest = path.join(job.dir, path.posix.basename(f.name));
+      // A picture-model kit names each part's place in its folder (the VAE goes in vae/).
+      const dest = path.join(job.dir, ...(f.saveAs || path.posix.basename(f.name)).split('/'));
       if (!inside(job.dir, dest)) throw new Error('Not a safe file name.');
-      if (job.complete.has(f.name)) { base += f.size; continue; }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      // Remembered by where it is saved: two parts of a kit can share a file name in their own repositories.
+      const key = f.saveAs || f.name;
+      if (job.complete.has(key)) { base += f.size; continue; }
       const same = async (p) => fs.existsSync(p) && fs.statSync(p).size === f.size && (!f.sha256 || await fileSha256(p) === f.sha256);
       // Downloaded before into the older folder name (without the maker): the same file, kept there.
       const older = path.join(folder, safeName(name), path.posix.basename(f.name));
-      if (!fs.existsSync(dest) && inside(folder, older) && await same(older)) {
-        job.complete.add(f.name); base += f.size; job.received = base; job.dir = path.dirname(older); continue;
+      if (!f.saveAs && !fs.existsSync(dest) && inside(folder, older) && await same(older)) {
+        job.complete.add(key); base += f.size; job.received = base; job.dir = path.dirname(older); continue;
       }
       if (fs.existsSync(dest)) {
         // Already here: kept when its size and (when Hugging Face gives one) its checksum match.
         // A different file with the same name is never replaced.
-        if (await same(dest)) { job.complete.add(f.name); base += f.size; job.received = base; continue; }
+        if (await same(dest)) { job.complete.add(key); base += f.size; job.received = base; continue; }
         throw new Error(`A different file named ${path.basename(dest)} is already in ${job.dir}. LMZH does not replace your files: move or rename it, then try again.`);
       }
       const part = `${dest}.part`;
       job.part = part;
-      const url = `${HF}/${job.repo}/resolve/main/${f.name.split('/').map(encodeURIComponent).join('/')}`;
+      const url = `${HF}/${f.repo || job.repo}/resolve/${f.rev || 'main'}/${f.name.split('/').map(encodeURIComponent).join('/')}`;
       for (let tries = 0; ; tries++) {
         try {
           await fetchResume({
@@ -285,7 +292,7 @@ async function run(job) {
       }
       fs.renameSync(part, dest);
       job.part = ''; job.memo = {};
-      job.complete.add(f.name);
+      job.complete.add(key);
       base += f.size; job.received = base;
     }
     job.state = 'done';
@@ -382,8 +389,58 @@ async function download(repo, group, folder) {
   return view(job);
 }
 
+const KIT_FILE = /^(vae\/)?[\w.+ -]+\.(gguf|safetensors)$/i; // a plain name, in the kit's folder or its vae/ folder
+
+/**
+ * Downloads every part of a picture-model kit (Images) into `<folder>/<kit name>`: each part from its own
+ * pinned repository commit, checked against its fixed size and SHA-256. Gated models are never downloaded.
+ */
+async function downloadKit(kitId, versionId, folder) {
+  if (offline()) throw new Error(OFFLINE_ERROR);
+  if (!settings.get().modelFolders.includes(folder)) throw new Error('Choose one of your model folders.');
+  const { kit, version } = require('./imageCatalog.cjs').find(String(kitId), String(versionId));
+  if (kit.gated) throw new Error('Its maker asks you to accept its license on Hugging Face first, so LMZH does not download it.');
+  const list = version.parts.map((p) => ({ name: p.file, repo: p.repo, rev: p.rev, saveAs: p.saveAs, size: p.size, sha256: p.sha256 }));
+  if (list.some((f) => !KIT_FILE.test(f.saveAs) || !REPO.test(f.repo) || !/^[0-9a-f]{40}$/.test(f.rev))) throw new Error('Not a safe file name.');
+  const dir = path.join(folder, safeName(version.folder));
+  if (!inside(folder, dir)) throw new Error('Not a safe folder name.');
+  const already = [...jobs.values()].find((j) => ACTIVE.has(j.state) && j.dir === dir);
+  if (already) {
+    if (already.state === 'paused') return resume(already.id);
+    throw new Error('This picture model is already downloading.');
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const total = list.reduce((a, f) => a + f.size, 0);
+  const need = list.reduce((a, f) => {
+    const p = path.join(dir, ...f.saveAs.split('/'));
+    if (fs.existsSync(p)) return a;
+    let part = 0;
+    try { part = fs.statSync(`${p}.part`).size; } catch { /* none */ }
+    return a + Math.max(0, f.size - part);
+  }, 0);
+  try {
+    const st = fs.statfsSync(dir);
+    const free = Number(st.bavail) * Number(st.bsize);
+    if (free < need + 1024 ** 3) throw new Error(`Not enough free space on that drive: this picture model needs ${(need / 1e9).toFixed(1)} GB, ${(free / 1e9).toFixed(1)} GB are free.`);
+  } catch (e) { if (/free space/.test(String(e.message))) throw e; }
+  const id = nextJob++;
+  const job = {
+    id, repo: kit.label, name: version.label, kind: 'image', kit: kit.id, total, received: 0, started: Date.now(), state: 'downloading', error: '', dir, folder, list,
+    ctrl: new AbortController(), last: 0, part: '', memo: {}, complete: new Set(), retryAt: 0, reason: '', wake: null,
+    mark: { t: Date.now(), bytes: 0 }, speed: 0,
+    tick() {
+      const now = Date.now();
+      if (now - this.mark.t >= 2000) { this.speed = (this.received - this.mark.bytes) / ((now - this.mark.t) / 1000); this.mark = { t: now, bytes: this.received }; }
+      if (now - this.last > 250) { this.last = now; emit(view(this)); }
+    },
+  };
+  jobs.set(id, job);
+  run(job);
+  return view(job);
+}
+
 function view(j) {
-  return { id: j.id, repo: j.repo, name: j.name, total: j.total, received: j.received, state: j.state, error: j.error,
+  return { id: j.id, repo: j.repo, name: j.name, kind: j.kind || 'chat', kit: j.kit || '', total: j.total, received: j.received, state: j.state, error: j.error,
     folder: j.dir, speed: j.state === 'downloading' ? Math.max(0, j.speed) : 0, retryAt: j.retryAt || 0 };
 }
 
@@ -423,7 +480,10 @@ let watching = false;
 function init() {
   if (watching) return;
   watching = true;
-  const { powerMonitor } = require('electron');
+  const { app, powerMonitor } = require('electron');
+  // LMZH 0.2.1 kept makers' pictures from Hugging Face here; makers now get letter tiles, so that folder
+  // (made by LMZH itself) is removed.
+  try { fs.rmSync(path.join(app.getPath('userData'), 'avatars'), { recursive: true, force: true }); } catch { /* removed next start */ }
   // A few seconds after waking, so Wi-Fi has time to come back.
   powerMonitor.on('resume', () => setTimeout(wakeAll, 5000));
   powerMonitor.on('unlock-screen', () => setTimeout(wakeAll, 3000));
@@ -452,7 +512,7 @@ function cancel(id) {
 }
 
 module.exports = {
-  search, query, files, download, cancel, pause, resume, wakeAll, init, stopAll, moeInfo, colibriRuns,
+  search, query, files, download, downloadKit, cancel, pause, resume, wakeAll, init, stopAll, moeInfo, colibriRuns,
   list: () => [...jobs.values()].map(view),
   onProgress: (fn) => { emit = fn; },
 };

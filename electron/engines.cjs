@@ -46,6 +46,32 @@ function offers() {
   return Object.fromEntries(Object.entries(list).map(([id, files]) => [id, { files, size: files.reduce((a, f) => a + f.size, 0) }]));
 }
 
+// The picture engine (Images): stable-diffusion.cpp, MIT, pinned to one official release. None ships
+// with LMZH: each is downloaded on request into the data folder, like the AMD and Intel engines above.
+const IMAGE_RELEASE = 'https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1218-1f84309';
+const IMAGE_ENGINES = [
+  { id: 'cuda', dir: 'sd-cuda', label: 'NVIDIA (CUDA)', beta: false },
+  { id: 'rocm', dir: 'sd-rocm', label: 'AMD (ROCm)', beta: true },
+  { id: 'vulkan', dir: 'sd-vulkan', label: 'Vulkan (any graphics)', beta: true },
+  { id: 'cpu', dir: 'sd-cpu', label: 'Processor only', beta: true },
+];
+const IMAGE_DOWNLOADS = {
+  'win32-x64': {
+    cuda: [
+      { file: 'sd-master-1f84309-bin-win-cuda12-x64.zip', size: 441720417, sha256: 'a2b64be767e49fb3aba6be3a48338589face9b4146c632be399e188593de0787' },
+      { file: 'cudart-sd-bin-win-cu12-x64.zip', size: 563452046, sha256: 'fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d' },
+    ],
+    rocm: [{ file: 'sd-master-1f84309-bin-win-rocm-10.1.0-x64.zip', size: 295533424, sha256: '36311ab0bc8628aa974656ded69e1521461952dd4d796cb3ee96c7d61d097f79' }],
+    vulkan: [{ file: 'sd-master-1f84309-bin-win-vulkan-x64.zip', size: 32600937, sha256: 'fb69212ee17136baab83ad483f295c8fbd96efb9603f81142342c042794e9ba6' }],
+    cpu: [{ file: 'sd-master-1f84309-bin-win-cpu-x64.zip', size: 20569546, sha256: '9b6e7e1c28bc116352c8b18982409292fea04c24dc3df5f57621122549331c78' }],
+  },
+};
+/** The picture engines this PC can download: { id: { files, size } }. */
+function imageOffers() {
+  const list = IMAGE_DOWNLOADS[`${process.platform}-${process.arch}`] || {};
+  return Object.fromEntries(Object.entries(list).map(([id, files]) => [id, { files: files.map((f) => ({ ...f, base: IMAGE_RELEASE })), size: files.reduce((a, f) => a + f.size, 0) }]));
+}
+
 const exe = (name) => (process.platform === 'win32' ? `${name}.exe` : name);
 // The data folder (the self-test's own one while it runs; under plain Node, the project's data folder).
 const downloadedDir = () => {
@@ -136,8 +162,61 @@ function suggest(list) {
   return '';
 }
 
-let job = null; // the engine download in progress: { id, received, total, state, error, ctrl }
-const jobView = () => (job ? { id: job.id, received: job.received, total: job.total, state: job.state, error: job.error } : null);
+let job = null; // the engine download in progress: { kind, id, received, total, state, error, ctrl }
+const jobView = () => (job ? { kind: job.kind, id: job.id, received: job.received, total: job.total, state: job.state, error: job.error } : null);
+
+// ---- The picture engine (Images) ----
+
+const imageDir = (e) => path.join(downloadedDir(), e.dir);
+const imageInstalled = (e) => fs.existsSync(path.join(imageDir(e), exe('sd-server')));
+
+/** The picture engine "Automatic" picks for this hardware, among the installed ones ('' when none is). */
+function imageAutoPick(list, has = (id) => imageInstalled(IMAGE_ENGINES.find((e) => e.id === id))) {
+  const discrete = list.filter((g) => !g.integrated);
+  if (discrete.some((g) => g.vendor === 'nvidia') && has('cuda')) return 'cuda';
+  if (discrete.some((g) => g.vendor === 'amd') && has('rocm')) return 'rocm';
+  if (list.length && has('vulkan')) return 'vulkan';
+  if (has('cpu')) return 'cpu';
+  return IMAGE_ENGINES.find((e) => has(e.id))?.id || '';
+}
+
+/** The picture engine that suits this hardware best (offered for download when it is missing). */
+function imageSuggest(list, offered = imageOffers()) {
+  const discrete = list.filter((g) => !g.integrated);
+  const pick = discrete.some((g) => g.vendor === 'nvidia') ? 'cuda'
+    : discrete.some((g) => g.vendor === 'amd') ? 'rocm'
+      : list.length ? 'vulkan' : 'cpu';
+  return offered[pick] ? pick : (offered.cpu ? 'cpu' : '');
+}
+
+/** The picture engines, the choice, the one in use ('' when none is installed) and any download. */
+async function imageStatus() {
+  const list = await gpus();
+  const choice = (settings.get().images || {}).engine || 'auto';
+  const auto = imageAutoPick(list);
+  const usable = IMAGE_ENGINES.filter(imageInstalled).map((e) => e.id);
+  const using = choice !== 'auto' && usable.includes(choice) ? choice : auto;
+  const suggest = imageSuggest(list);
+  return {
+    choice, auto, using, suggest: usable.includes(suggest) ? '' : suggest,
+    engines: IMAGE_ENGINES.filter((e) => imageOffers()[e.id] || imageInstalled(e)).map((e) => ({
+      id: e.id, label: e.label, beta: e.beta || NEW_PLATFORM, installed: imageInstalled(e),
+      download: imageOffers()[e.id] ? imageOffers()[e.id].size : 0, downloaded: imageInstalled(e) })),
+    job: job && job.kind === 'image' ? jobView() : null,
+  };
+}
+
+/** The picture engine's server program for engine `id` ('' when it is not installed). */
+function imageServer(id) {
+  const e = IMAGE_ENGINES.find((x) => x.id === id);
+  return e && imageInstalled(e) ? path.join(imageDir(e), exe('sd-server')) : '';
+}
+
+function imageSet(choice) {
+  const ok = choice === 'auto' || IMAGE_ENGINES.some((e) => e.id === choice);
+  if (ok) settings.update({ images: { ...(settings.get().images || {}), engine: choice } });
+  return imageStatus();
+}
 
 /** The engines, the hardware, the choice, the engine in use and any download. */
 async function status() {
@@ -151,7 +230,7 @@ async function status() {
     engines: ENGINES.map((e) => ({ id: e.id, label: e.label, beta: e.beta, installed: installed(e),
       download: offers()[e.id] ? offers()[e.id].size : 0,
       downloaded: installed(e) && dirOf(e).startsWith(downloadedDir()) })),
-    job: jobView(),
+    job: job && job.kind !== 'image' ? jobView() : null,
   };
 }
 
@@ -206,17 +285,21 @@ function unpack(archive, dest) {
 }
 
 /**
- * Downloads engine `id` (rocm or sycl; cuda on Linux) from llama.cpp's GitHub release into the data folder. Only
- * while Internet access is on; the file must match its fixed size and checksum, or it is removed.
+ * Downloads engine `id` (rocm or sycl; cuda on Linux) from llama.cpp's GitHub release into the data folder, or with
+ * `kind` 'image' a picture engine from stable-diffusion.cpp's release. Only while Internet access is on; every file
+ * must match its fixed size and checksum, or it is removed.
  */
-async function download(id) {
+async function download(id, kind = 'chat') {
   const { net, session } = require('electron');
-  const offer = offers()[id];
-  const e = ENGINES.find((x) => x.id === id);
+  const image = kind === 'image';
+  const offer = (image ? imageOffers() : offers())[id];
+  const e = (image ? IMAGE_ENGINES : ENGINES).find((x) => x.id === id);
+  const program = exe(image ? 'sd-server' : 'llama-server');
+  const done = () => (image ? imageStatus() : status());
   if (!offer || !e) throw new Error('That engine cannot be downloaded on this PC.');
   if (!settings.internetAccess()) throw new Error(OFFLINE_ERROR);
   if (job && (job.state === 'downloading' || job.state === 'unpacking')) throw new Error('An engine is already downloading.');
-  if (installed(e)) return status();
+  if (image ? imageInstalled(e) : installed(e)) return done();
   const base = downloadedDir();
   fs.mkdirSync(base, { recursive: true });
   try {
@@ -226,7 +309,7 @@ async function download(id) {
   } catch (err) { if (/free space/.test(String(err.message))) throw err; }
   const temp = path.join(base, `${e.dir}.unpacking`);
   const leftovers = []; // archives and half files to remove at the end, whatever happens
-  job = { id, received: 0, total: offer.size, state: 'downloading', error: '', ctrl: new AbortController(), last: 0 };
+  job = { kind: image ? 'image' : 'chat', id, received: 0, total: offer.size, state: 'downloading', error: '', ctrl: new AbortController(), last: 0 };
   const tell = (force) => { if (force || Date.now() - job.last > 250) { job.last = Date.now(); notify(jobView()); } };
   tell(true);
 
@@ -235,7 +318,7 @@ async function download(id) {
     const archive = path.join(base, f.file);
     const part = `${archive}.part`;
     leftovers.push(archive, part);
-    const r = await net.fetch(`${RELEASE}/${f.file}`, { signal: job.ctrl.signal });
+    const r = await net.fetch(`${f.base || RELEASE}/${f.file}`, { signal: job.ctrl.signal });
     if (!r.ok || !r.body) throw new Error(`GitHub answered ${r.status}.`);
     const out = fs.createWriteStream(part);
     let failed = null; // a write error (a full drive)
@@ -275,11 +358,11 @@ async function download(id) {
       job.state = 'unpacking'; tell(true);
       fs.rmSync(temp, { recursive: true, force: true });
       for (const a of archives) await unpack(a, temp);
-      if (!fs.existsSync(path.join(temp, exe('llama-server')))) throw new Error('The engine was not in the download.');
+      if (!fs.existsSync(path.join(temp, program))) throw new Error('The engine was not in the download.');
       fs.rmSync(path.join(base, e.dir), { recursive: true, force: true });
       fs.renameSync(temp, path.join(base, e.dir));
       job.state = 'done';
-      await refresh();
+      if (!image) await refresh();
     } catch (err) {
       const cancelled = job.ctrl.signal.aborted;
       job.ctrl.abort();
@@ -292,7 +375,7 @@ async function download(id) {
       tell(true);
     }
   })();
-  return status();
+  return done();
 }
 
 function cancel() { if (job && job.state === 'downloading') { job.ctrl.abort(); return true; } return false; } // unpacking cannot be stopped (Cancel is only shown while downloading)
@@ -324,6 +407,14 @@ async function remove(id) {
   return status();
 }
 
+/** Removes a downloaded picture engine (the caller stops it first if it is running). */
+async function imageRemove(id) {
+  const e = IMAGE_ENGINES.find((x) => x.id === id);
+  if (!e) throw new Error('Only a downloaded engine can be removed.');
+  fs.rmSync(imageDir(e), { recursive: true, force: true });
+  return imageStatus();
+}
+
 /**
  * The environment for llama.cpp programs: the user's own LLAMA_* and HF_* variables are left out, so
  * none of them can switch on a download, built-in tools or other options LMZH did not choose.
@@ -348,4 +439,5 @@ function offlineEnv() {
   };
 }
 
-module.exports = { childEnv, offlineEnv, cleanLeftovers, ENGINES, gpus, status, refresh, set, server, fitTool, cpuServer, using, autoPick, suggest, describe, download, cancel, remove, onProgress };
+module.exports = { childEnv, offlineEnv, cleanLeftovers, ENGINES, gpus, status, refresh, set, server, fitTool, cpuServer, using, autoPick, suggest, describe, download, cancel, remove, onProgress,
+  IMAGE_ENGINES, imageStatus, imageServer, imageSet, imageRemove, imageAutoPick, imageSuggest };

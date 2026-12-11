@@ -79,6 +79,8 @@ function list(settings) {
       let d;
       try { d = details(file); } catch { continue; } // gone since the folder was read (a drive removed)
       const { info } = d;
+      // Picture models (Images) carry no architecture; they are listed on the Images page instead.
+      if (!info?.arch && require('./imageKits.cjs').isImageGguf(file)) continue;
       const size = (part && splitTotal(file)) || d.size;
       const base = path.basename(file);
       // The same file twice (a copy in another folder) is listed once, from the first folder.

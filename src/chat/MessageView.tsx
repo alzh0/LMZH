@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from './Markdown';
 import type { FileAnswer, Message } from './useChat';
 import { versionCount, versionShown } from './versions';
@@ -29,7 +29,8 @@ export type MessageActions = {
   onVersion: (k: number) => void;
   onFiles?: (a: FileAnswer) => void; // the answer to "read these files?"
   onFileSetting?: () => void; // opens Settings at Allow files reading
-  onTool?: (a: FileAnswer) => void; // the answer to "use this tool?"
+  onTool?: (a: FileAnswer, edited?: string) => void; // the answer to "use this tool?" (and an edited picture prompt)
+  onOpenImages?: () => void; // opens the Images page
   showEnergy?: boolean; // the energy and cost setting (off by default)
   pinned?: string[]; // the skills pinned in this chat
   onPin?: (skill: string, on: boolean) => void; // pins or unpins a skill for the whole chat
@@ -38,9 +39,76 @@ export type MessageActions = {
 
 const TOOL_STATE: Record<ToolUse['status'], string> = { asking: 'Waiting for your OK', running: 'Running…', done: 'Done', denied: 'Not allowed', error: 'Failed' };
 
+/** A picture made in the chat: its thumbnail, and the picture at full size on a click. */
+function ChatPicture({ id, onOpenImages }: { id: string; onOpenImages?: () => void }) {
+  const [src, setSrc] = useState('');
+  const [full, setFull] = useState('');
+  const [note, setNote] = useState('');
+  useEffect(() => { window.lmzh.images.thumb(id).then(setSrc).catch(() => setNote('This picture was deleted.')); }, [id]);
+  useEffect(() => {
+    if (!full) return;
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setFull(''); } };
+    window.addEventListener('keydown', esc, true);
+    return () => window.removeEventListener('keydown', esc, true);
+  }, [full]);
+  if (note) return <div className="row-sub">{note}</div>;
+  return (
+    <>
+      <button className="chat-picture" onClick={() => window.lmzh.images.full(id).then(setFull)} aria-label="Open the picture">
+        {src ? <img src={src} alt="A picture made in this chat" /> : <span className="pic-wait" />}
+      </button>
+      {full && (
+        <div className="dialog-backdrop pic-viewer-backdrop" onMouseDown={() => setFull('')}>
+          <div className="chat-picture-full" role="dialog" aria-modal="true" aria-label="Picture" onMouseDown={(e) => e.stopPropagation()}>
+            <img src={full} alt="A picture made in this chat" />
+            <div className="panel-actions">
+              <button className="btn" onClick={() => window.lmzh.images.copy(id)}><IconCopy /> Copy</button>
+              <button className="btn" onClick={() => window.lmzh.images.saveAs(id)}>Save as…</button>
+              {onOpenImages && <button className="btn" onClick={() => { setFull(''); onOpenImages(); }}>Open Images</button>}
+              <button className="btn" onClick={() => setFull('')}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** A picture the model wants to make: the prompt, which the user may change, then Make it / Always / No. */
+function ImageAsk({ t, a }: { t: ToolUse; a: MessageActions }) {
+  const [prompt, setPrompt] = useState(t.args);
+  return (
+    <div className="files-ask tool-ask image-ask" role="group" aria-label="Make this picture?">
+      <div className="files-ask-title">Make this picture?</div>
+      <textarea className="prompt-box" rows={4} value={prompt} maxLength={4000} aria-label="Picture prompt" onChange={(e) => setPrompt(e.target.value)} />
+      <div className="row-sub">The picture is made on this PC with your picture model, which loads only for it. You can change the words first.
+        A file, page or tool answer the model has read can steer it into asking, so choose "Always" only in a chat you trust.</div>
+      <div className="files-ask-actions">
+        <button className="btn primary" disabled={!prompt.trim()} onClick={() => a.onTool?.('once', prompt)}>Make it</button>
+        <button className="btn" disabled={!prompt.trim()} onClick={() => a.onTool?.('always', prompt)}>Always make pictures in this chat</button>
+        <button className="btn" onClick={() => a.onTool?.('deny')}>Don't make it</button>
+      </div>
+    </div>
+  );
+}
+
 /** One skill read or tool use in a reply: a question card while it waits for the user, then a line with its answer folded away. */
 function ToolRow({ t, a }: { t: ToolUse; a: MessageActions }) {
   const [open, setOpen] = useState(false);
+  if (t.kind === 'image') {
+    if (t.status === 'asking') return <ImageAsk t={t} a={a} />;
+    return (
+      <div className={`tool-use image-use ${t.status}`}>
+        <div className="tool-line static">
+          <span className="tool-dot" aria-hidden="true" />
+          <span className="tool-label">{t.label}</span>
+          <span className="faint">{t.status === 'running' ? (t.progress || 'Working…') : t.status === 'error' ? `Failed: ${t.result ?? ''}` : t.status === 'denied' ? (t.result || 'Not made') : t.result}</span>
+        </div>
+        <div className="row-sub image-prompt">{t.args}</div>
+        {t.pictures?.map((id) => <ChatPicture key={id} id={id} onOpenImages={a.onOpenImages} />)}
+      </div>
+    );
+  }
   if (t.status === 'asking' && t.name === 'save_skill') {
     // skill-maker wants to save the skill it wrote: the user sees all of it and says yes or no.
     return (

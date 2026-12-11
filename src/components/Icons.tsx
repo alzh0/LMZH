@@ -14,6 +14,8 @@ export const IconGear = () => <svg {...base}><path d="m12 3.2 7.6 4.4v8.8L12 20.
 export const IconArrowUp = () => <svg {...base}><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>;
 export const IconStop = () => <svg {...base}><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" /></svg>;
 export const IconChevron = () => <svg {...base} width={14} height={14}><path d="m6 9 6 6 6-6" /></svg>;
+/** Images: a picture with a hill and a sun. */
+export const IconImage = () => <svg {...base}><rect x="3.5" y="4.5" width="17" height="15" rx="4" /><circle cx="9" cy="9.6" r="1.7" /><path d="m4.5 17 4.8-4.6a1.6 1.6 0 0 1 2.2 0l2.2 2.1 1.6-1.5a1.6 1.6 0 0 1 2.2 0l3 2.9" /></svg>;
 export const IconSliders = () => <svg {...base}><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2" /><circle cx="10" cy="17" r="2" /></svg>;
 
 /** The logo (the "LZ ribbon"): one line drawing an L and a Z that share the bottom stroke. */
