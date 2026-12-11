@@ -11,6 +11,9 @@ const kits = require('../electron/imageKits.cjs');
 const { cleanRequest, LIMITS } = require('../electron/imageEngine.cjs');
 const engines = require('../electron/engines.cjs');
 
+// The pictures folder under plain Node is a private temporary one: removed when the tests end.
+test.after(() => fs.rmSync(images.root(), { recursive: true, force: true }));
+
 function chunk(type, data) {
   const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);

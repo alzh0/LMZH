@@ -26,11 +26,14 @@ const MARK_TEXT = 'AI-generated image (made with LMZH)';
 const ID = /^[0-9]{8}-[0-9]{6}-[a-f0-9]{8}$/; // 20261210-181500-1a2b3c4d
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-// The app's data folder; under plain Node (the guard tests) a temporary folder, so a test can never
-// touch the user's own pictures.
+// The app's data folder; under plain Node (the guard tests) a new private folder of its own (made with
+// mkdtemp, readable by this user only), so a test can never touch the user's own pictures.
+let testRoot = '';
 const root = () => {
   const { app } = (() => { const e = require('electron'); return typeof e === 'object' ? e : {}; })();
-  return app && app.getPath ? path.join(app.getPath('userData'), 'images') : path.join(require('node:os').tmpdir(), 'lmzh-test-images');
+  if (app && app.getPath) return path.join(app.getPath('userData'), 'images');
+  if (!testRoot) testRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lmzh-test-images-'));
+  return testRoot;
 };
 
 // ---- The PNG mark ----
