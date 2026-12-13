@@ -29,7 +29,10 @@ Not sure? Take `LMZH-0.3.0-windows-x64-setup.exe`. `SHA256SUMS-0.3.0.txt` is for
 - **More chat options:** min P, presence penalty, stop words, a thinking limit, a seed and what to do when a chat gets too long; a token count under the system prompt; many look and behaviour choices under Settings › Appearance and General.
 - **Local server:** Messages and Responses style requests, token counts, embeddings, load on request, management requests and "Remember conversations", all on this PC and behind the key. The server page shows loaded models, examples and the engine log.
 - **Check for LMZH updates** in Settings › Help (only on a click, with Internet access on; nothing downloads by itself).
-- **Privacy:** the offline switch now also covers the app's own background connections, and maker pictures in Discover are plain letter tiles, so nothing is fetched for them.
+- **A tidier sidebar:** New chat always at the top, less-used places under "More" (change it in Settings › Appearance), and the helper and Report a problem as small floating buttons.
+- **Spell checking** in the message box (Settings › General, on): red lines and suggestions from your system's own spell checker, so nothing is downloaded.
+- **Choose where to install** LMZH in the installer (your user's own folder is suggested; no admin rights needed).
+- **Privacy:** the offline switch now also covers the app's own background connections; while Internet access is off, LMZH no longer searches the network for a proxy; maker pictures in Discover are plain letter tiles, so nothing is fetched for them.
 - **Clear data** in Settings › Privacy, **Tools you allowed** (take back any "Always allow"), a downloads button, chat tabs and more, plus many fixes from security reviews.
 
 **Windows on ARM (beta):** `LMZH-0.3.0-windows-arm64-beta-setup.exe`, not yet tested on real ARM hardware.
