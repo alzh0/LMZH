@@ -284,7 +284,7 @@ function inside(parent, child) {
 function load(name) {
   const s = active().find((x) => x.name.toLowerCase() === String(name || '').trim().toLowerCase());
   if (!s) {
-    return { ok: false, text: `No skill named "${name}". Do not make one: answer the user's request yourself, without a skill. `
+    return { ok: false, missing: true, text: `No skill named "${name}". Do not make one: answer the user's request yourself, without a skill. `
       + `(Skills you have: ${active().map((x) => x.name).join(', ') || 'none'}. Use skill-maker only when the user asks for a skill.)` };
   }
   const text = fs.readFileSync(path.join(s.dir, SKILL_FILE), 'utf8').slice(0, MAX_SKILL_TEXT);
@@ -304,7 +304,7 @@ function load(name) {
 /** The tool read_skill_file: one more file of a skill (text only, inside the skill's folder). */
 function readFile(name, file) {
   const s = active().find((x) => x.name.toLowerCase() === String(name || '').trim().toLowerCase());
-  if (!s) return { ok: false, text: `No skill named "${name}".` };
+  if (!s) return { ok: false, missing: true, text: `No skill named "${name}".` };
   const p = path.join(s.dir, String(file || ''));
   if (!inside(s.dir, p)) return { ok: false, text: 'That file is not part of the skill.' };
   try {
@@ -320,8 +320,8 @@ function readFile(name, file) {
 function systemText() {
   const a = active();
   if (!a.length) return '';
-  return ['You have skills: instructions for particular tasks. When a request matches a skill, first call the tool',
-    'load_skill with its name to read its instructions, then follow them. Skills:',
+  return ["You have skills: instructions for particular tasks. Only when the request clearly matches a skill's description, first call the tool",
+    'load_skill with its exact name to read its instructions, then follow them. Never guess a skill from a word you do not know. Skills:',
     ...a.map((s) => `- ${s.name}: ${s.description}`)].join('\n');
 }
 

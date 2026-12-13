@@ -11,7 +11,9 @@ export type Turn = {
   tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
   tool_call_id?: string;
 };
-export type Timings = { predicted_per_second?: number; predicted_n?: number };
+export type Timings = { predicted_per_second?: number; predicted_n?: number;
+  /** llama-server's other numbers (shown by Developer options › Debug info under replies). */
+  prompt_n?: number; prompt_ms?: number; predicted_ms?: number; cache_n?: number };
 /** What one request ended with: its speed, and the tools the model asked for (none: the reply is complete). */
 export type StreamEnd = { timings?: Timings; toolCalls: ToolCall[] };
 
@@ -45,6 +47,19 @@ export function errorText(e: unknown): string {
   return msg;
 }
 
+/**
+ * One request to the loaded model's own server on this PC (127.0.0.1), with its private key. The chat
+ * and the token count both go through here; nothing else in the window talks to the engine.
+ */
+export function engineRequest(engine: EngineState, path: '/v1/chat/completions' | '/tokenize', body: unknown, signal?: AbortSignal): Promise<Response> {
+  return fetch(`http://127.0.0.1:${engine.port}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${engine.key}` },
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
 export async function streamReply(
   engine: EngineState,
   turns: Turn[],
@@ -55,10 +70,7 @@ export async function streamReply(
   onDelta: (kind: 'content' | 'reasoning', text: string) => void,
   tools: unknown[] = [],
 ): Promise<StreamEnd> {
-  const res = await fetch(`http://127.0.0.1:${engine.port}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${engine.key}` },
-    body: JSON.stringify({
+  const res = await engineRequest(engine, '/v1/chat/completions', {
       messages: withSystem(turns, settings.systemPrompt, extraSystem),
       stream: true,
       ...requestFields(settings, thinking),
@@ -67,9 +79,7 @@ export async function streamReply(
       // Colibri needs the model's name, takes the Thinking switch at the top level and
       // sends no `timings`: ask it for the token count so the speed can be worked out here.
       ...(engine.backend === 'colibri' ? { model: engine.model, enable_thinking: thinking, stream_options: { include_usage: true } } : {}),
-    }),
-    signal,
-  });
+  }, signal);
   const started = performance.now();
   let firstToken = 0;
   if (!res.ok || !res.body) {

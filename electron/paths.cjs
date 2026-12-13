@@ -57,6 +57,7 @@ function importProjectData() {
         // One file at a time: a file in use is skipped, the others still come over.
         fs.mkdirSync(path.join(to, name), { recursive: true });
         for (const f of fs.readdirSync(src)) {
+          if (f === '.trash') continue; // deleted chats are never copied
           try { fs.cpSync(path.join(src, f), path.join(to, name, f), { recursive: true, force: false, errorOnExist: false }); } catch { /* in use: skipped */ }
         }
         copied.push(name);

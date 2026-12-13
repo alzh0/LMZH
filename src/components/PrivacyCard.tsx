@@ -1,6 +1,6 @@
 // Privacy proof: a live view of every network request LMZH's window made this session, and a
 // one-click check of every open connection of LMZH's own processes, as Windows lists them.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { FirewallStatus, PrivacyCheck, PrivacyCounts, PrivacyLive, PrivacyVerdict } from '../lmzh';
 
 const time = (t: number) => new Date(t).toLocaleTimeString('en-GB');
@@ -38,7 +38,8 @@ function report(r: PrivacyCheck): string {
   return lines.join('\n');
 }
 
-export function PrivacyCard() {
+/** `afterFirewall`: the Internet access switch, which always sits right under the firewall line, at the top of Privacy. */
+export function PrivacyCard({ afterFirewall }: { afterFirewall?: ReactNode } = {}) {
   const [live, setLive] = useState<PrivacyLive | null>(null);
   const [result, setResult] = useState<PrivacyCheck | null>(null);
   const [checking, setChecking] = useState(false);
@@ -59,6 +60,7 @@ export function PrivacyCard() {
   return (
     <div className="card privacy-card">
       <FirewallRow />
+      {afterFirewall}
       <div className="row">
         <div>
           <div className="row-title">Privacy proof</div>

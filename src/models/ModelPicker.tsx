@@ -8,6 +8,8 @@ import { gb } from './vram';
 import { speedText } from './FitBadge';
 import { useAutoSwitch } from './AutoSwitchCard';
 import { helperSub, useHelper } from './HelperCard';
+import { usePrefsValue } from '../prefs';
+import { pinnedFirst, shownName } from './library';
 
 type Props = { engine: EngineState; api: ModelsApi; onManage: () => void; onSettings: () => void };
 
@@ -17,6 +19,8 @@ export function ModelPicker({ engine, api, onManage, onSettings }: Props) {
   const help = useHelper();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  // Settings › General › Chat options › Open the full loader instead of the quick list (off).
+  const fullLoader = usePrefsValue().behave?.fullLoader === true;
 
   useEffect(() => {
     if (!open) return;
@@ -29,11 +33,17 @@ export function ModelPicker({ engine, api, onManage, onSettings }: Props) {
 
   const label = engine.model || 'No model loaded';
   const extras = useExtras();
-  const pick = (file: string) => { setOpen(false); if (file !== engine.file || engine.status !== 'ready') window.lmzh.loadModel(file); };
+  // Settings › Models › Load anyway: holding Alt while choosing skips the memory question.
+  const { modelOpts, modelLib } = usePrefsValue();
+  const altLoads = modelOpts.loadAnyway === 'alt';
+  const pick = (file: string, alt = false) => {
+    setOpen(false);
+    if (file !== engine.file || engine.status !== 'ready') window.lmzh.loadModel(file, altLoads && alt);
+  };
 
   return (
     <div className="picker" ref={box}>
-      <button className="model-picker" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={engine.status === 'error' ? engine.error : engine.status === 'risky' ? 'Needs more system memory than is free: open Models to decide' : 'Choose a model'}>
+      <button className="model-picker" aria-haspopup="menu" aria-expanded={open} onClick={() => (fullLoader ? onManage() : setOpen((o) => !o))} title={engine.status === 'error' ? engine.error : engine.status === 'risky' ? (altLoads ? 'Needs more system memory than is free: hold Alt and choose it again to load it anyway, or open Models to decide' : 'Needs more system memory than is free: open Models to decide') : 'Choose a model'}>
         <span className={`dot ${engine.status}`} />{label}
         {engine.status === 'loading' && <span className="faint">{engine.phase === 'planning' ? 'planning…' : 'loading…'}</span>}
         {engine.status === 'risky' && <span className="faint">needs your OK</span>}
@@ -41,9 +51,9 @@ export function ModelPicker({ engine, api, onManage, onSettings }: Props) {
       </button>
       {open && (
         <div className="menu" role="menu">
-          {api.models.map((m) => (
-            <button key={m.file} className={`menu-item ${m.file === engine.file ? 'current' : ''}`} onClick={() => pick(m.file)}>
-              <span className="menu-title">{m.name}{extras.some((x) => x.file === m.file && x.status === 'ready') && <span className="loaded-tag">loaded</span>}</span>
+          {pinnedFirst(api.models, modelLib.pinned).map((m) => (
+            <button key={m.file} className={`menu-item ${m.file === engine.file ? 'current' : ''}`} onClick={(e) => pick(m.file, e.altKey)}>
+              <span className="menu-title">{shownName(m, modelLib.fileNames)}{extras.some((x) => x.file === m.file && x.status === 'ready') && <span className="loaded-tag">loaded</span>}</span>
               <span className="menu-sub" title={m.unsupported || undefined}>{m.unsupported
                 ? [m.info?.sizeLabel, gb(m.size), 'Format not supported yet'].filter(Boolean).join(' · ')
                 : <>{m.fit && <span className={`fit-dot ${m.fit.level}`} />}{[m.info?.sizeLabel, m.quant, gb(m.size), m.fit && speedText(m.fit)].filter(Boolean).join(' · ')}</>}</span>

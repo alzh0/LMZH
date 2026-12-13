@@ -6,6 +6,10 @@ import { errorText, streamReply, type Timings, type ToolCall, type Turn } from '
 import { responseFormat, withDefaults, type ChatSettings } from './sampling';
 import { startVersion, switchVersion } from './versions';
 import { autoTitle } from './autoTitle';
+import { fitContext } from './tokens';
+import { skillsThatFit } from './skillFit';
+
+export type ReplyDebug = { promptTokens?: number; promptMs?: number; genMs?: number; cached?: number; rounds?: number; engine?: string; totalMs?: number };
 
 export type Message = {
   id: number;
@@ -17,6 +21,8 @@ export type Message = {
   thinkMs?: number;
   tokensPerSec?: number;
   tokens?: number;
+  /** Technical facts about this reply (shown only with Developer options › Debug info under replies). */
+  debug?: ReplyDebug;
   /** Other versions of the conversation from this message on (reply versions). */
   alts?: Message[][];
   altIndex?: number;
@@ -27,6 +33,8 @@ export type Message = {
   auto?: string;
   /** While the auto switch loads another model. */
   switching?: string;
+  /** Document search was used for this reply: which embedding model, how many parts were sent of how many. */
+  docSearch?: { model: string; parts: number; total: number };
   /** The graphics card's energy for this reply, in watt-hours. */
   energyWh?: number;
   /** Allow files reading: the files this message named, a note instead of a reply, a question waiting. */
@@ -36,6 +44,8 @@ export type Message = {
   permission?: boolean;
   /** Skills read and tools used while writing this reply. */
   tools?: ToolUse[];
+  /** Earlier messages left out of this reply's request so the chat fit the model's context. */
+  trimmed?: number;
 };
 
 export type FileAnswer = 'once' | 'always' | 'deny';
@@ -51,6 +61,12 @@ const SKILL_TOOLS = [
   { type: 'function', function: { name: 'read_skill_file', description: "Read another file that a skill's instructions mention, by the skill name and the file path.",
     parameters: { type: 'object', properties: { name: { type: 'string' }, file: { type: 'string' } }, required: ['name', 'file'] } } },
 ];
+
+/** The code runner (Skills › Code runner, off by default): the same spec as electron/coderunner.cjs SPEC. */
+const RUN_JS_TOOL = { type: 'function', function: { name: 'run_javascript',
+  description: 'Run a short piece of JavaScript in a sealed sandbox and get what it prints (console.log) and its last value. '
+    + 'Use it to calculate or check something exactly. It has no internet, no files and no timers; it stops after 5 seconds. The user is asked first.',
+  parameters: { type: 'object', properties: { code: { type: 'string', description: 'The JavaScript to run.' } }, required: ['code'] } } };
 
 /** Offered only while skill-maker is in use: saves the skill it wrote, after the user allows it. */
 const SAVE_SKILL_TOOL = { type: 'function', function: { name: 'save_skill',
@@ -136,8 +152,14 @@ const newReply = (): Message => ({ id: nextId++, role: 'assistant', content: '',
  */
 type Run = { gone: boolean };
 
-/** `everyChat`: what Settings adds to every chat (system text from name, preferences and style; Thinking). */
-export function useChat(engine: EngineState, onSaved: () => void, defaults: ChatSettings, everyChat: { system: string; thinking: boolean }) {
+/** A reply this fast or faster gets an automatic title when chat names are set to "when the model is quick". */
+export const QUICK_TITLE_SPEED = 30;
+
+/**
+ * `everyChat`: what Settings adds to every chat (system text from name, preferences and style; Thinking;
+ * when chats get automatic names).
+ */
+export function useChat(engine: EngineState, onSaved: () => void, defaults: ChatSettings, everyChat: { system: string; thinking: boolean; autoTitle?: 'always' | 'fast' | 'never' }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [chatId, setChatId] = useState<string | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -232,15 +254,21 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     return parts.length ? `The user pinned these skills for this whole chat. Follow them in every reply:\n\n${parts.join('\n\n')}` : '';
   };
 
-  /** What the model may use in this reply: its skills (by name and description) and the tools of the user's MCP servers. */
-  const toolOffer = async () => {
-    const [system, mcp] = await Promise.all([
-      window.lmzh.skills.system().catch(() => ''),
+  /**
+   * What the model may use in this reply: the skills that fit the user's message (by name and description; none
+   * for a message no skill fits, so a model never guesses a skill from an unknown word) and the tools of the
+   * user's MCP servers.
+   */
+  const toolOffer = async (message: string) => {
+    const [system, mcp, code] = await Promise.all([
+      window.lmzh.skills.system().then((s) => skillsThatFit(s, message)).catch(() => ''),
       window.lmzh.mcp.tools().catch(() => [] as McpTool[]),
+      window.lmzh.code.status().catch(() => null),
     ]);
     const maker = /^- skill-maker(-copy(-\d+)?)?:/m.test(system); // skill-maker is in use: it may save what it writes
     const pictures = (await window.lmzh.images.chatReady().catch(() => ({ ready: false }))).ready;
-    const specs: unknown[] = [...(system ? SKILL_TOOLS : []), ...(maker ? [SAVE_SKILL_TOOL] : []), ...(pictures ? [IMAGE_TOOL] : []), ...mcp.map((t) => t.spec)];
+    const specs: unknown[] = [...(system ? SKILL_TOOLS : []), ...(maker ? [SAVE_SKILL_TOOL] : []), ...(pictures ? [IMAGE_TOOL] : []), ...mcp.map((t) => t.spec),
+      ...(code?.on ? [RUN_JS_TOOL] : [])]; // the code runner, only when it is turned on (Skills › Code runner)
     return { system: [system, pictures ? IMAGE_SYSTEM : ''].filter(Boolean).join('\n\n'), specs, mcp };
   };
 
@@ -295,7 +323,10 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       const name = String(args.name ?? '');
       add({ kind: 'skill', name: c.name, label: c.name === 'load_skill' ? `Skill: ${name}` : `Skill file: ${name} › ${String(args.file ?? '')}`, args: JSON.stringify(args), status: 'running' });
       const r = c.name === 'load_skill' ? await window.lmzh.skills.load(name) : await window.lmzh.skills.readFile(name, String(args.file ?? ''));
-      if (!run.gone) patchTool(id, { status: r.ok ? 'done' : 'error', result: shown(r.text) });
+      // A skill that does not exist: a calm line for the user ("No skill called x"); what the model is told stays between it and LMZH.
+      if (!run.gone) patchTool(id, r.ok ? { status: 'done', result: shown(r.text) } : r.missing
+        ? { status: 'done', quiet: true, label: `No skill called "${name}"`, result: undefined }
+        : { status: 'error', result: shown(r.text) });
       return r.text;
     }
     if (c.name === 'save_skill') {
@@ -348,6 +379,35 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       }
       return makeImage(id, prompt, String(args.shape ?? ''), run, signal);
     }
+    if (c.name === 'run_javascript') {
+      // The code runner: the card shows the code itself; it runs only after the user allows it in this chat.
+      const code = String(args.code ?? '');
+      add({ kind: 'tool', name: c.name, label: 'Run JavaScript in the sandbox (no internet, no files)', args: code, status: 'asking' });
+      await persist();
+      if (run.gone) return '';
+      const chatId = idRef.current ?? '';
+      let answer: FileAnswer = 'once';
+      if (!(await window.lmzh.code.allowed(chatId))) {
+        if (run.gone || signal?.aborted) return 'Stopped by the user.';
+        answer = await new Promise<FileAnswer>((res) => {
+          toolAskRef.current = res;
+          signal?.addEventListener('abort', () => res('deny'), { once: true });
+        });
+        toolAskRef.current = null;
+        if (run.gone) return '';
+        if (answer === 'deny') {
+          patchTool(id, { status: 'denied' });
+          denied?.add(c.name);
+          return 'The user did not allow running code. Do not ask for it again in this reply: answer without it, and say so briefly.';
+        }
+      }
+      if (run.gone || signal?.aborted) { if (!run.gone) patchTool(id, { status: 'denied' }); return 'Stopped by the user.'; }
+      patchTool(id, { status: 'running' });
+      const r = await window.lmzh.code.run(chatId, code, answer === 'always' ? 'always' : 'once')
+        .catch((e: unknown) => ({ ok: false, text: `The code runner failed: ${e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)}` }));
+      if (!run.gone) patchTool(id, { status: r.ok ? 'done' : 'error', result: shown(r.text) });
+      return r.text;
+    }
     const tool = mcp.find((t) => t.key === c.name);
     if (!tool) return `There is no tool named ${c.name}. Answer without it.`;
     const label = `${tool.serverName} › ${tool.tool}`;
@@ -381,6 +441,29 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       .catch((e: unknown) => ({ ok: false, text: `The tool failed: ${e instanceof Error ? e.message : String(e)}` })), stopped]);
     if (!run.gone) patchTool(id, { status: r.ok ? 'done' : 'error', result: shown(r.text) });
     return r.text;
+  };
+
+  /**
+   * The turns for a reply. When the newest question's attached text is too long for the model (more than
+   * half its context), document search sends only the parts most related to the question, found with the
+   * local embedding model (Settings › Models › Document search); the reply says so. Otherwise, as before.
+   */
+  const docTurns = async (ms: Message[], eng: EngineState, run: Run): Promise<Turn[]> => {
+    const vision = !!eng.vision;
+    const at = ms.map((m) => m.role).lastIndexOf('user');
+    const user = ms[at];
+    const docs = (user?.attachments ?? []).filter((a) => !a.image && a.text);
+    const budget = Math.floor((eng.context || 8192) * 0.5 * 3.2); // characters: about half the context
+    if (!user || !docs.length || docs.reduce((a, d) => a + d.text.length, 0) <= budget || !user.content.trim()) return toTurns(ms, vision);
+    patchLast((m) => ({ ...m, switching: 'Searching the attached files…' }));
+    const r = await window.lmzh.docs.search({ query: user.content, docs: docs.map((d) => ({ name: d.name, text: d.text })), budgetChars: budget }).catch(() => null);
+    if (run.gone) return [];
+    patchLast((m) => ({ ...m, switching: undefined }));
+    if (!r || !r.used) return toTurns(ms, vision);
+    patchLast((m) => ({ ...m, docSearch: { model: r.model, parts: r.parts, total: r.total } }));
+    const found = new Map(r.docs.map((d) => [d.name, d.text]));
+    const swapped = { ...user, attachments: (user.attachments ?? []).map((a) => (found.has(a.name) && !a.image ? { ...a, text: found.get(a.name)! } : a)) };
+    return toTurns(ms.map((m, i) => (i === at ? swapped : m)), vision);
   };
 
   /** The answer to a tool question in the chat: once, always (this tool in this chat) or no. */
@@ -439,9 +522,20 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       if (run.gone) throw new Error('gone');
       // Skills and tools the model may use in this reply (none for Colibri, which has no tool calls).
       // A JSON answer format sends no tools, so no skill or tool text either (it would name tools the model lacks).
-      const offer = eng.backend === 'colibri' || responseFormat(settingsRef.current) ? { system: '', specs: [], mcp: [] as McpTool[] } : await toolOffer();
+      const asked = [...msgsRef.current].reverse().find((m) => m.role === 'user')?.content ?? '';
+      const offer = eng.backend === 'colibri' || responseFormat(settingsRef.current) ? { system: '', specs: [], mcp: [] as McpTool[] } : await toolOffer(asked);
       const system = [everyRef.current.system, await pinnedText(), offer.system].filter(Boolean).join('\n\n');
-      let convo: Turn[] = turns;
+      // A chat longer than the model's context: older messages are left out when the chat's setting says so.
+      const st = settingsRef.current;
+      const allSystem = [st.systemPrompt, system].filter(Boolean).join('\n\n');
+      let trimmed = 0;
+      const fit = async (ts: Turn[]) => {
+        const f = await fitContext(eng, ts, allSystem, st.overflow ?? 'stop', st.maxTokens);
+        if (run.gone) throw new Error('gone');
+        if (f.dropped) { trimmed += f.dropped; const n = trimmed; patchLast((m) => ({ ...m, trimmed: n })); }
+        return f.turns;
+      };
+      let convo: Turn[] = await fit(turns);
       let roundText = '';
       let timings: Timings | undefined;
       const onDelta = (kind: 'content' | 'reasoning', piece: string) => {
@@ -454,11 +548,15 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       // The model may ask for tools; their answers go back to it, until it writes its reply.
       const offeredNames = new Set((offer.specs as { function?: { name?: string } }[]).map((x) => String(x?.function?.name ?? '')));
       const denied = new Set<string>(); // tools the user said no to in this reply: no longer offered
+      let toolRounds = 0;
       for (let round = 0; ; round++) {
+        // A tool's answer (a skill's text, a long file) can push the chat past the context: fit it again.
+        if (round > 0) convo = await fit(convo);
         const specs = (offer.specs as { function?: { name?: string } }[]).filter((x) => !denied.has(String(x?.function?.name ?? '')));
         const r = await streamReply(eng, convo, settingsRef.current, system, everyRef.current.thinking, ctrl.signal, onDelta,
           round < MAX_TOOL_ROUNDS ? specs as typeof offer.specs : []);
         timings = r.timings ?? timings;
+        toolRounds = round;
         if (!r.toolCalls.length || round >= MAX_TOOL_ROUNDS) break; // no tools after the last round, whatever the model writes
         if (frame) { cancelAnimationFrame(frame); flush(); }
         convo = [...convo, { role: 'assistant', content: roundText,
@@ -478,6 +576,8 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
           ...m, status: 'done',
           thinkMs: m.reasoning ? (thinkEnd || performance.now()) - started : undefined,
           tokensPerSec: timings?.predicted_per_second, tokens: timings?.predicted_n,
+          debug: { promptTokens: timings?.prompt_n, promptMs: timings?.prompt_ms, genMs: timings?.predicted_ms, cached: timings?.cache_n,
+            rounds: toolRounds + 1, engine: eng.backend || 'llama.cpp', totalMs: Math.round(performance.now() - started) },
           model: eng.model, ...(auto ? { auto } : {}),
         }));
       }
@@ -506,9 +606,13 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
     }
     if (run.gone) return;
 
-    // The automatic title: after the first reply, unless renamed.
+    // The automatic title: after the first reply, unless renamed or turned off (Settings › General ›
+    // Chat options). "When the model is quick" skips it after a slow first reply (it costs a second request).
     const ms = msgsRef.current;
-    if (!titledRef.current && ms.length >= 2 && ms[1].status === 'done' && ms[1].content && idRef.current) {
+    const titles = everyRef.current.autoTitle ?? 'always';
+    const quick = (ms[1]?.tokensPerSec ?? 0) >= QUICK_TITLE_SPEED;
+    if (titles !== 'never' && (titles === 'always' || quick)
+      && !titledRef.current && ms.length >= 2 && ms[1].status === 'done' && ms[1].content && idRef.current) {
       titledRef.current = true;
       const id = idRef.current;
       const first = titleFrom(ms[0].content || ms[0].attachments?.[0]?.name || '');
@@ -631,7 +735,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       await persist();
       return;
     }
-    await runReply(toTurns(msgsRef.current.slice(0, -1), !!eng.vision), run, eng, sw?.reason);
+    await runReply(await docTurns(msgsRef.current.slice(0, -1), eng, run), run, eng, sw?.reason);
   };
 
   /** True when a message can be sent now: a model is ready, or the auto switch will load one. */
@@ -685,7 +789,7 @@ export function useChat(engine: EngineState, onSaved: () => void, defaults: Chat
       put((ms) => startVersion(ms, i, newReply()));
       const user = msgsRef.current[i - 1];
       if (target.notice && user?.role === 'user' && (!(await withNamedFiles(user, run)) || run.gone)) return;
-      await runReply(toTurns(msgsRef.current.slice(0, i), !!eng.vision), run, eng);
+      await runReply(await docTurns(msgsRef.current.slice(0, i), eng, run), run, eng);
     } finally { end(run); }
   }, [runReply]);
 

@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { withFile } = require('./fileread.cjs');
+const { wipeFile } = require('./wipe.cjs');
 
 const MAX_NOTE = 1024 * 1024; // a picture's settings file (real ones are about 1 KB)
 const MAX_PICTURE = 512 * 1024 * 1024; // a picture (an 8192 × 8192 PNG is well under this)
@@ -204,15 +205,15 @@ function bytes(id) {
   return png;
 }
 
-/** Removes one picture LMZH made (its picture, settings and thumbnail; nothing else). */
+/** Removes one picture LMZH made for good (its picture, settings and thumbnail, wiped; nothing else). */
 function remove(id) {
   const f = filesOf(id);
-  for (const p of [f.png, f.json, f.thumb]) fs.rmSync(p, { force: true });
+  for (const p of [f.png, f.json, f.thumb]) wipeFile(p);
   try { if (!fs.readdirSync(f.dir).length) fs.rmdirSync(f.dir); } catch { /* not empty, or gone */ }
   return true;
 }
 
-/** Removes every picture LMZH made (only its own day folders and files; anything else stays). */
+/** Removes every picture LMZH made for good, wiped (only its own day folders and files; anything else stays). */
 function removeAll() {
   let n = 0;
   let days = [];
@@ -222,7 +223,7 @@ function removeAll() {
     for (const name of fs.readdirSync(dir)) {
       const m = name.match(/^(\d{8}-\d{6}-[a-f0-9]{8})\.(png|json|thumb\.jpg)$/);
       if (!m) continue;
-      fs.rmSync(path.join(dir, name), { force: true });
+      wipeFile(path.join(dir, name));
       if (m[2] === 'png') n++;
     }
     try { if (!fs.readdirSync(dir).length) fs.rmdirSync(dir); } catch { /* left */ }

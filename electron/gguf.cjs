@@ -177,6 +177,12 @@ function modelInfo(values, tensorTypes = []) {
     embed: embed || 0,
     // Tensor formats the bundled engine cannot load (another build's own quantization).
     unsupported,
+    // Who made it and where it came from (the Models table and its Hugging Face link), as text only.
+    maker: String(values['general.organization'] || values['general.author'] || '').slice(0, 80),
+    repo: String(values['general.source.huggingface.repository'] || values['general.source.url']
+      || values['general.base_model.0.repo_url'] || values['general.url'] || '').slice(0, 300),
+    // An embedding model (it turns text into numbers for search, it does not chat).
+    embedding: get('pooling_type') !== undefined || /bert|t5encoder/i.test(arch),
   };
 }
 

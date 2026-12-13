@@ -1,12 +1,15 @@
 // Saved chats: one JSON file per chat in the app's data folder (data/chats).
-// Delete moves the file to data/chats/.trash so Undo can bring it back; trash older than
-// 7 days is emptied when LMZH starts. Nothing here touches files outside that folder.
+// Delete is a real delete: the file waits in data/chats/.trash for 10 seconds so Undo can bring it
+// back, then it is wiped (overwritten with zeros, then removed). Anything still in .trash when LMZH
+// starts (it was closed within those 10 seconds) is wiped then. Nothing here touches files outside
+// that folder.
 const { app } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { wipeFile } = require('./wipe.cjs');
 
-const TRASH_DAYS = 7;
+const UNDO_MS = 10000; // the most time Undo has; then the chat is gone for good
 const dir = () => path.join(app.getPath('userData'), 'chats');
 const trash = () => path.join(dir(), '.trash');
 const ID = /^[a-z0-9-]{8,64}$/;
@@ -57,11 +60,34 @@ function cleanSettings(s) {
     maxTokens: Math.round(num(s.maxTokens, 0, 262144, 0)),
     answerFormat: ['text', 'json', 'schema'].includes(s.answerFormat) ? s.answerFormat : 'text',
     jsonSchema: String(s.jsonSchema ?? '').slice(0, 20000),
+    minP: num(s.minP, 0, 1, 0.05),
+    presencePenalty: num(s.presencePenalty, -2, 2, 0),
+    stop: Array.isArray(s.stop)
+      ? [...new Set(s.stop.filter((x) => typeof x === 'string' && x.length > 0).map((x) => x.slice(0, 40)))].slice(0, 8)
+      : [],
+    thinkingBudget: Math.round(num(s.thinkingBudget, 0, 262144, 0)),
+    overflow: ['stop', 'middle', 'oldest'].includes(s.overflow) ? s.overflow : 'stop',
+    seed: Math.round(num(s.seed, -1, 2147483647, -1)),
   };
 }
 
+/**
+ * About how many tokens the chat holds, for the chat list: a reply's own count when the engine gave
+ * one, else about four characters a token.
+ */
+function tokenEstimate(messages) {
+  let n = 0;
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const text = String(m?.content ?? '').length + String(m?.reasoning ?? '').length
+      + (Array.isArray(m?.attachments) ? m.attachments.reduce((s, a) => s + String(a?.text ?? '').length, 0) : 0);
+    n += m?.role === 'assistant' && Number.isFinite(m?.tokens) && m.tokens > 0 ? m.tokens : Math.ceil(text / 4);
+  }
+  return n;
+}
+
 function summary(c) {
-  return { id: c.id, title: c.title, starred: !!c.starred, createdAt: c.createdAt, updatedAt: c.updatedAt, projectId: c.projectId || null };
+  return { id: c.id, title: c.title, starred: !!c.starred, createdAt: c.createdAt, updatedAt: c.updatedAt, projectId: c.projectId || null,
+    tokens: tokenEstimate(c.messages) };
 }
 
 function list() {
@@ -79,6 +105,9 @@ function get(id) { return readJson(fileFor(id)); }
 /** Writes the chat whole, through a temporary file so a crash never leaves half a chat. */
 function save(chat) {
   const id = chat.id && ID.test(chat.id) ? chat.id : crypto.randomUUID();
+  // A chat deleted in this run is never written again (a reply that finishes after the delete would
+  // otherwise bring it back); Undo takes it off this list. The caller still gets its summary back.
+  if (deleted.has(id)) return summary({ id, title: String(chat.title || 'New chat').slice(0, 200), createdAt: Date.now(), updatedAt: Date.now(), messages: [] });
   const old = chat.id ? get(id) : null;
   const now = Date.now();
   const full = {
@@ -111,19 +140,88 @@ function update(id, patch) {
   return save({ ...c, touch: false });
 }
 
+// ---- Deleting ----
+// A deleted chat waits in the bin (.trash) for UNDO_MS so Undo can bring it back, then it is wiped.
+const timers = new Map(); // chat id -> the timer that wipes it
+const deleted = new Set(); // chat ids deleted in this run: save() never writes them again
+
+/** The chat files in a folder (only names shaped like a chat id). */
+function chatFiles(folder) {
+  try { return fs.readdirSync(folder, { withFileTypes: true }).filter((e) => e.isFile() && /^[a-z0-9-]{8,64}\.json$/.test(e.name)).map((e) => e.name); } catch { return []; }
+}
+
+/** Moves the chat to the bin; it is wiped for good in UNDO_MS unless Undo brings it back first. */
 function remove(id) {
-  fs.mkdirSync(trash(), { recursive: true });
-  if (fs.existsSync(fileFor(id))) {
-    renameRetry(fileFor(id), fileFor(id, true));
-    const now = new Date();
-    fs.utimesSync(fileFor(id, true), now, now); // the 7 days count from the delete
-  }
+  const from = fileFor(id); // checks the id
+  if (!fs.existsSync(from)) { deleted.add(id); return true; }
+  fs.mkdirSync(trash(), { recursive: true, mode: 0o700 });
+  // Only a chat that really went to the bin stops being saved: if the move fails, the chat is still
+  // there and the error reaches the window, so its next messages must still be written.
+  renameRetry(from, fileFor(id, true));
+  deleted.add(id);
+  clearTimeout(timers.get(id));
+  const t = setTimeout(() => { try { purge(id); } catch { /* wiped at the next start */ } }, UNDO_MS);
+  if (t.unref) t.unref();
+  timers.set(id, t);
   return true;
 }
 
+/** Undo: brings the chat back while its 10 seconds last. False when it is already gone for good. */
 function restore(id) {
-  if (fs.existsSync(fileFor(id, true))) fs.renameSync(fileFor(id, true), fileFor(id));
+  const f = fileFor(id, true);
+  if (!timers.has(id) || !fs.existsSync(f)) return false;
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  renameRetry(f, fileFor(id));
+  deleted.delete(id);
   return true;
+}
+
+/** The chats in the bin now (their Undo is still open), newest delete first. */
+function trashList() {
+  return chatFiles(trash()).flatMap((f) => {
+    const c = readJson(path.join(trash(), f));
+    return c && ID.test(String(c.id)) && `${c.id}.json` === f ? [summary(c)] : [];
+  });
+}
+
+/** Wipes one chat in the bin now. Only files inside the bin, by a checked id. */
+function purge(id) {
+  const f = fileFor(id, true);
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  return wipeFile(f);
+}
+
+/** At start (and when LMZH closes): wipes everything left in the bin. */
+function emptyTrash() {
+  let n = 0;
+  for (const f of chatFiles(trash())) {
+    const id = f.slice(0, -5);
+    clearTimeout(timers.get(id));
+    timers.delete(id);
+    try { if (wipeFile(path.join(trash(), f))) n++; } catch { /* held: wiped at the next start */ }
+  }
+  return n;
+}
+
+/** Delete all chats: wipes every chat and the bin, with no Undo. Returns how many went and how many are left. */
+function wipeAll() {
+  let removed = 0;
+  for (const folder of [dir(), trash()]) {
+    for (const f of chatFiles(folder)) {
+      const id = f.slice(0, -5);
+      deleted.add(id);
+      clearTimeout(timers.get(id));
+      timers.delete(id);
+      try { if (wipeFile(path.join(folder, f))) removed++; } catch { /* held: counted as left below */ }
+    }
+  }
+  // Half-written copies (a save cut short) hold chat text too.
+  for (const e of (() => { try { return fs.readdirSync(dir(), { withFileTypes: true }); } catch { return []; } })()) {
+    if (e.isFile() && /^[a-z0-9-]{8,64}\.json\.tmp$/.test(e.name)) { try { wipeFile(path.join(dir(), e.name)); } catch { /* next time */ } }
+  }
+  return { removed, left: chatFiles(dir()).length + chatFiles(trash()).length };
 }
 
 /** Finds chats whose title or messages contain the words. */
@@ -138,14 +236,4 @@ function search(query) {
   });
 }
 
-function emptyOldTrash() {
-  try {
-    const cut = Date.now() - TRASH_DAYS * 86400000;
-    for (const f of fs.readdirSync(trash())) {
-      const p = path.join(trash(), f);
-      if (f.endsWith('.json') && fs.statSync(p).mtimeMs < cut) fs.unlinkSync(p);
-    }
-  } catch { /* no trash yet */ }
-}
-
-module.exports = { cleanSettings, list, get, save, update, remove, restore, search, emptyOldTrash };
+module.exports = { cleanSettings, list, get, save, update, remove, restore, search, emptyTrash, trashList, purge, wipeAll, tokenEstimate, UNDO_MS };

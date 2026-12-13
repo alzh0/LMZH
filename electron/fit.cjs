@@ -24,7 +24,8 @@ function memoryFlags(load) {
   const kv = load.kvCache || 'f16';
   // A compact (quantized) conversation memory needs flash attention.
   const fa = kv !== 'f16' ? 'on' : (load.flashAttn || 'auto');
-  return ['-fa', fa, '-ctk', kv, '-ctv', kv];
+  // "Keep conversation memory on the graphics card" off (Settings › Models › Hardware): it stays in system memory.
+  return ['-fa', fa, '-ctk', kv, '-ctv', kv, ...(load.kvOffload === false ? ['-nkvo'] : [])];
 }
 
 /** Splits the planner's one-line answer into engine arguments (its regexes keep their quotes off). */

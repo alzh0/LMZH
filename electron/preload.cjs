@@ -23,6 +23,11 @@ contextBridge.exposeInMainWorld('lmzh', {
   removeModelFolder: ask('models:removeFolder'),
   gpuMemory: ask('gpu:memory'),
   hardware: ask('hardware:specs'),
+  help: { info: ask('help:info'), check: ask('help:check'), setChannel: ask('help:setChannel'), openLogs: ask('help:openLogs'), copyDataPath: ask('help:copyDataPath'), copyLink: ask('help:copyLink') },
+  speech: { status: ask('speech:status'), download: ask('speech:download'), remove: ask('speech:remove'), arm: ask('speech:arm'), transcribe: ask('speech:transcribe') },
+  docs: { status: ask('docs:status'), set: ask('docs:set'), search: ask('docs:search') },
+  code: { status: ask('code:status'), set: ask('code:set'), allowed: ask('code:allowed'), run: ask('code:run') },
+  hw: { info: ask('hardware:info'), live: ask('hardware:live'), set: ask('hardware:set'), reset: ask('hardware:reset'), copy: ask('hardware:copy') },
   recordSpeed: ask('speeds:record'),
   checkFit: ask('fit:check'),
   files: { status: ask('files:status'), set: ask('files:set'), find: ask('files:find'), allowed: ask('files:allowed'), read: ask('files:read'), forget: ask('files:forget') },
@@ -50,6 +55,8 @@ contextBridge.exposeInMainWorld('lmzh', {
   engines: {
     status: ask('engines:status'), set: ask('engines:set'), download: ask('engines:download'),
     cancel: ask('engines:cancel'), remove: ask('engines:remove'),
+    removeUnused: ask('engines:removeUnused'), checkUpdates: ask('engines:checkUpdates'), update: ask('engines:update'),
+    setLogLevel: ask('engines:setLogLevel'),
     onProgress: (fn) => {
       const h = (_e, job) => fn(job);
       ipcRenderer.on('engines:update', h);
@@ -73,6 +80,7 @@ contextBridge.exposeInMainWorld('lmzh', {
   mcp: {
     status: ask('mcp:status'), add: ask('mcp:add'), remove: ask('mcp:remove'), set: ask('mcp:set'),
     tools: ask('mcp:tools'), allowed: ask('mcp:allowed'), call: ask('mcp:call'), cancel: ask('mcp:cancel'),
+    json: ask('mcp:json'), checkJson: ask('mcp:checkJson'), saveJson: ask('mcp:saveJson'),
     onChange: (fn) => {
       const h = (_e, st) => fn(st);
       ipcRenderer.on('mcp:update', h);
@@ -92,7 +100,9 @@ contextBridge.exposeInMainWorld('lmzh', {
   helper: { status: ask('helper:status'), set: ask('helper:set'), title: ask('helper:title'), explain: ask('helper:explain') },
   welcome: { get: ask('welcome:get'), done: ask('welcome:done') },
   power: { status: ask('power:status'), begin: ask('power:begin'), end: ask('power:end'), setPrice: ask('power:setPrice') },
-  privacy: { live: ask('privacy:live'), check: ask('privacy:check') },
+  privacy: { live: ask('privacy:live'), check: ask('privacy:check'),
+    clearCounts: ask('privacy:clearCounts'), deleteAllChats: ask('privacy:deleteAllChats'), clearMemories: ask('privacy:clearMemories'),
+    allowed: ask('privacy:allowed'), revoke: ask('privacy:revoke'), revokeAll: ask('privacy:revokeAll') },
   auto: { get: ask('auto:get'), set: ask('auto:set'), pick: ask('auto:pick') },
   systemMemory: ask('system:memory'),
   prefs: { get: ask('prefs:get'), set: ask('prefs:set') },
@@ -128,15 +138,21 @@ contextBridge.exposeInMainWorld('lmzh', {
       return () => ipcRenderer.removeListener('internet:update', h);
     },
   },
+  // A model's "…" menu on the Models page, and per-model chat defaults.
+  models: {
+    reveal: ask('models:reveal'), trash: ask('models:trash'),
+    chatDefaults: ask('models:chatDefaults'), setChatDefaults: ask('models:setChatDefaults'),
+  },
   chats: {
     list: ask('chats:list'), get: ask('chats:get'), save: ask('chats:save'),
     update: ask('chats:update'), remove: ask('chats:remove'), restore: ask('chats:restore'),
     search: ask('chats:search'),
   },
-  presets: { list: ask('presets:list'), save: ask('presets:save'), remove: ask('presets:remove') },
+  presets: { list: ask('presets:list'), save: ask('presets:save'), remove: ask('presets:remove'), applyLoad: ask('presets:applyLoad') },
   server: {
     status: ask('server:status'), log: ask('server:log'), start: ask('server:start'), stop: ask('server:stop'),
-    configure: ask('server:configure'),
+    configure: ask('server:configure'), forget: ask('server:forget'), loaded: ask('server:loaded'), unload: ask('server:unload'),
+    engineLogs: ask('server:engineLogs'), engineLog: ask('server:engineLog'), popLog: ask('server:popLog'),
     on: (fn) => {
       const st = (_e, d) => fn('state', d);
       const lg = (_e, d) => fn('log', d);

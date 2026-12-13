@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from './Markdown';
 import type { FileAnswer, Message } from './useChat';
 import { versionCount, versionShown } from './versions';
 import { attachmentSize } from './attachments';
 import type { Attachment, ToolUse } from '../lmzh';
-import { IconBranch, IconCheck, IconCopy, IconEdit, IconPin, IconRetry } from '../components/Icons';
+import { IconBranch, IconCheck, IconCopy, IconDots, IconEdit, IconPin, IconRetry } from '../components/Icons';
+import { usePrefsValue } from '../prefs';
 import { whText as energyText } from '../models/PowerCard';
 
 /**
@@ -35,6 +36,7 @@ export type MessageActions = {
   pinned?: string[]; // the skills pinned in this chat
   onPin?: (skill: string, on: boolean) => void; // pins or unpins a skill for the whole chat
   onBranch?: () => void; // a new chat with everything up to this answer
+  last?: boolean; // the newest message (Settings › Appearance › Reply info: "last reply only")
 };
 
 const TOOL_STATE: Record<ToolUse['status'], string> = { asking: 'Waiting for your OK', running: 'Running…', done: 'Done', denied: 'Not allowed', error: 'Failed' };
@@ -123,6 +125,22 @@ function ToolRow({ t, a }: { t: ToolUse; a: MessageActions }) {
       </div>
     );
   }
+  if (t.status === 'asking' && t.name === 'run_javascript') {
+    // The code runner: the code itself, and what the sandbox can and cannot do.
+    return (
+      <div className="files-ask tool-ask" role="group" aria-label="Allow running this code">
+        <div className="files-ask-title">Run this JavaScript in the sandbox?</div>
+        <pre className="tool-args mono">{t.args}</pre>
+        <div className="row-sub">It runs sealed off inside LMZH: no internet, no files, nothing on your PC, and it stops after 5 seconds.
+          Only what it prints goes back to the model.</div>
+        <div className="files-ask-actions">
+          <button className="btn primary" onClick={() => a.onTool?.('once')}>Allow this once</button>
+          <button className="btn" onClick={() => a.onTool?.('always')}>Always allow in this chat</button>
+          <button className="btn" onClick={() => a.onTool?.('deny')}>Don't allow</button>
+        </div>
+      </div>
+    );
+  }
   if (t.status === 'asking') {
     return (
       <div className="files-ask tool-ask" role="group" aria-label="Allow this tool">
@@ -139,11 +157,11 @@ function ToolRow({ t, a }: { t: ToolUse; a: MessageActions }) {
     );
   }
   return (
-    <div className={`tool-use ${t.status}`}>
+    <div className={`tool-use ${t.status} ${t.quiet ? 'quiet' : ''}`}>
       <button className="tool-line" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className="tool-dot" aria-hidden="true" />
         <span className="tool-label">{t.label}</span>
-        <span className="faint">{TOOL_STATE[t.status]}</span>
+        {!t.quiet && <span className="faint">{TOOL_STATE[t.status]}</span>}
         {t.result !== undefined && <span className="chev" aria-hidden="true">{open ? '⌄' : '›'}</span>}
       </button>
       {open && t.result !== undefined && <pre className="tool-result mono">{t.result}</pre>}
@@ -198,12 +216,13 @@ function AttachmentCards({ list, a }: { list: Attachment[]; a?: MessageActions }
 }
 
 function UserMessage({ m, a }: { m: Message; a: MessageActions }) {
+  const { dblEdit, sendKey } = usePrefsValue().behave; // Settings › General › Chat options
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(m.content);
   const box = useRef<HTMLTextAreaElement>(null);
   const save = () => { if (text.trim() && a.canAct) { setEditing(false); a.onEdit(text); } };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); save(); }
+    if (e.key === 'Enter' && e.shiftKey === (sendKey === 'shift-enter') && !e.nativeEvent.isComposing) { e.preventDefault(); save(); }
     if (e.key === 'Escape') { e.stopPropagation(); setEditing(false); setText(m.content); }
   };
   if (editing) {
@@ -223,7 +242,7 @@ function UserMessage({ m, a }: { m: Message; a: MessageActions }) {
   return (
     <div className="msg user">
       {m.attachments?.length ? <AttachmentCards list={m.attachments} a={a} /> : null}
-      {m.content && <div className="bubble">{m.content}</div>}
+      {m.content && <div className="bubble" onDoubleClick={() => { if (dblEdit && a.canAct) { setText(m.content); setEditing(true); } }}>{m.content}</div>}
       <div className="user-actions">
         <Versions m={m} a={a} />
         <Act label="Edit" icon={<IconEdit />} disabled={!a.canAct} onClick={() => { setText(m.content); setEditing(true); }} />
@@ -234,7 +253,16 @@ function UserMessage({ m, a }: { m: Message; a: MessageActions }) {
 }
 
 function Thinking({ m }: { m: Message }) {
-  const [open, setOpen] = useState(false);
+  const look = usePrefsValue().look;
+  const [open, setOpen] = useState(look.thinkingOpen);
+  // Opened by default when the setting says so (also for a reply that started thinking before it changed).
+  useEffect(() => { if (look.thinkingOpen) setOpen(true); }, [look.thinkingOpen]);
+  const body = useRef<HTMLDivElement>(null);
+  // With the fade edge on, long thoughts follow their newest line while they are written.
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (el && look.thinkingFade && m.status === 'streaming') el.scrollTop = el.scrollHeight;
+  }, [m.reasoning, look.thinkingFade, m.status]);
   if (!m.reasoning) return null;
   const live = m.status === 'streaming' && !m.content;
   const label = live ? 'Thinking…' : m.thinkMs ? `Thought for ${Math.max(1, Math.round(m.thinkMs / 1000))} s` : 'Thoughts';
@@ -243,15 +271,61 @@ function Thinking({ m }: { m: Message }) {
       <button className={`think-toggle ${live ? 'live' : ''}`} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         {label}<span className="chev" aria-hidden="true">›</span>
       </button>
-      {open && <div className="think-body">{m.reasoning}</div>}
+      {open && <div className="think-body" ref={body}>{m.reasoning}</div>}
     </div>
   );
 }
 
+/** The "…" under a reply: how this one reply is shown (as plain text or formatted). */
+function MoreMenu({ plain, onPlain }: { plain: boolean; onPlain: (v: boolean) => void }) {
+  const [open, setOpen] = useState(false);
+  // A div, not a span: tests read the first span under a reply as its speed line.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [open]);
+  return (
+    <div className="msg-more" ref={box}>
+      <Act label="More" tip="More" icon={<IconDots />} className="more-act" onClick={() => setOpen((o) => !o)} />
+      {open && (
+        <div className="menu small up msg-menu" role="menu">
+          <button className="menu-item" role="menuitem" onClick={() => { setOpen(false); onPlain(!plain); }}>
+            {plain ? 'Show formatted' : 'Show as plain text'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Developer options › Debug info under replies: the engine's own numbers for this reply, in one small line. */
+function DebugLine({ m }: { m: Message }) {
+  const d = m.debug;
+  if (!d) return null;
+  const ms = (v?: number) => (v === undefined ? '?' : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
+  const parts = [
+    m.model ? `model ${m.model}` : '', d.engine ? `engine ${d.engine}` : '',
+    `prompt ${d.promptTokens ?? '?'} tokens in ${ms(d.promptMs)}${d.cached ? ` (${d.cached} from cache)` : ''}`,
+    `reply ${m.tokens ?? '?'} tokens in ${ms(d.genMs)}${m.tokensPerSec ? ` (${m.tokensPerSec.toFixed(1)}/s)` : ''}`,
+    d.rounds && d.rounds > 1 ? `${d.rounds} rounds (tools)` : '', d.totalMs ? `total ${ms(d.totalMs)}` : '', `status ${m.status}`,
+  ].filter(Boolean);
+  return <div className="debug-line mono" aria-label="Debug info">{parts.join(' · ')}</div>;
+}
+
 export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
   const [copied, setCopied] = useState(false);
+  const allPrefs = usePrefsValue();
+  const look = allPrefs.look;
+  const debugOn = allPrefs.dev?.debugInfo === true;
+  // Plain text for this reply: the setting for every reply, or this reply's own choice from its "…".
+  const [ownPlain, setOwnPlain] = useState<boolean | null>(null);
+  const plain = ownPlain ?? look.plainText;
 
   if (m.role === 'user') return <UserMessage m={m} a={a} />;
+  const info = look.replyInfo === 'all' || (look.replyInfo === 'last' && a.last);
 
   const copy = () => window.lmzh.copy(m.content).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400); }).catch(() => {});
   const waiting = m.status === 'streaming' && !m.content && !m.reasoning && !m.permission && !m.tools?.some((t) => t.status === 'asking');
@@ -283,7 +357,9 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
       {m.tools?.length ? <div className="tool-uses">{m.tools.map((t) => <ToolRow key={t.id} t={t} a={a} />)}</div> : null}
       {waiting && m.switching && <div className="note switching">{m.switching}</div>}
       {waiting && <div className="dots"><span /><span /><span /></div>}
-      {m.content && <Markdown text={m.content} />}
+      {m.docSearch ? <div className="note doc-search-note">Searched the attached text with {m.docSearch.model}: sent the {m.docSearch.parts} most related of {m.docSearch.total} parts (Settings › Models › Document search).</div> : null}
+      {m.trimmed ? <div className="note trimmed-note">The chat was longer than the model can keep in mind, so {m.trimmed === 1 ? '1 earlier message was' : `${m.trimmed} earlier messages were`} left out of this reply (Chat settings › More options).</div> : null}
+      {m.content && (plain ? <div className="plain-reply">{m.content}</div> : <Markdown text={m.content} />)}
       {m.status === 'streaming' && m.content && <span className="caret" />}
       {m.status === 'stopped' && <div className="note">Stopped.</div>}
       {m.status === 'done' && !m.content && m.reasoning && (
@@ -296,10 +372,12 @@ export function MessageView({ m, a }: { m: Message; a: MessageActions }) {
           {m.content && <Act label={copied ? 'Copied' : 'Copy'} icon={copied ? <IconCheck /> : <IconCopy />} onClick={copy} className={copied ? 'done' : ''} />}
           <Act label="Retry" tip="Retry: ask again for a new version" icon={<IconRetry />} className="retry" disabled={!a.canAct} onClick={a.onRetry} />
           {a.onBranch && <Act label="Branch" tip="Branch from here: a new chat with everything up to this answer (this chat stays as it is)" icon={<IconBranch />} className="branch" disabled={!a.free} onClick={a.onBranch} />}
-          {m.tokensPerSec ? <span>{m.tokensPerSec.toFixed(0)} tokens/s · {m.tokens} tokens{m.energyWh && a.showEnergy ? ` · ${energyText(m.energyWh)}` : ''}</span> : null}
+          {m.content && <MoreMenu plain={plain} onPlain={setOwnPlain} />}
+          {info && m.tokensPerSec ? <span>{m.tokensPerSec.toFixed(0)} tokens/s · {m.tokens} tokens{m.energyWh && a.showEnergy ? ` · ${energyText(m.energyWh)}` : ''}</span> : null}
           {m.auto && m.model ? <span className="auto-tag" data-tip={m.auto}>Auto · {m.model}</span> : null}
         </div>
       )}
+      {debugOn && m.status !== 'streaming' && <DebugLine m={m} />}
     </div>
   );
 }

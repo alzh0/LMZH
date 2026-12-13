@@ -1,6 +1,7 @@
 // Keyboard shortcuts (common ones where they exist) and their list (Ctrl+/).
 import { useEffect } from 'react';
 import { IconX } from './components/Icons';
+import { usePrefsValue } from './prefs';
 
 export const SHORTCUTS: { keys: string; what: string }[] = [
   { keys: 'Ctrl+Shift+O', what: 'New chat (Ctrl+N works too)' },
@@ -16,6 +17,8 @@ export const SHORTCUTS: { keys: string; what: string }[] = [
 export type ShortcutActions = {
   newChat: () => void; search: () => void; toggleSidebar: () => void; settings: () => void;
   focusBox: () => void; stop: () => void; list: () => void;
+  /** Ctrl+R: a new version of the last reply (does nothing unless turned on in Settings). */
+  retry?: () => void;
 };
 
 /** Listens for the shortcuts anywhere in the window. */
@@ -31,6 +34,7 @@ export function useShortcuts(a: ShortcutActions) {
       else if (ctrl && k === '.') act = a.toggleSidebar;
       else if (ctrl && k === ',') act = a.settings;
       else if (ctrl && k === '/') act = a.list;
+      else if (ctrl && !e.shiftKey && !e.altKey && k === 'r' && a.retry) act = a.retry;
       else if (e.shiftKey && k === 'escape') act = a.focusBox;
       else if (!ctrl && !e.shiftKey && k === 'escape' && escapeMeansStop(e)) act = a.stop;
       // The welcome screen, a report or the skill viewer keeps the keyboard: nothing opens hidden behind them.
@@ -56,6 +60,10 @@ function escapeMeansStop(e: KeyboardEvent) {
 }
 
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  const behave = usePrefsValue().behave;
+  // The list follows Settings › General › Chat options (the send key, Ctrl+R).
+  const list = SHORTCUTS.map((s) => (s.keys === 'Enter' && behave.sendKey === 'shift-enter' ? { keys: 'Shift+Enter', what: 'Send (Enter for a new line)' } : s));
+  if (behave.ctrlRRetry) list.splice(list.length - 1, 0, { keys: 'Ctrl+R', what: 'Retry the last reply' });
   useEffect(() => {
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', esc, true);
@@ -65,7 +73,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
     <div className="dialog-backdrop" onMouseDown={onClose}>
       <div className="dialog shortcuts" role="dialog" aria-label="Keyboard shortcuts" onMouseDown={(e) => e.stopPropagation()}>
         <div className="dialog-head"><h3>Keyboard shortcuts</h3><button className="icon-btn" onClick={onClose} aria-label="Close (Esc)"><IconX /></button></div>
-        {SHORTCUTS.map((s) => (
+        {list.map((s) => (
           <div className="shortcut-row" key={s.keys}>
             <span>{s.what}</span>
             <span className="keys">{s.keys.split('+').map((k) => <kbd key={k}>{k}</kbd>)}</span>

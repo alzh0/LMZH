@@ -1,7 +1,7 @@
 {
   "name": "lmzh",
   "productName": "LM Manager LMZH",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "author": "alzh0",
   "private": true,
   "description": "LMZH: a local, offline LLM runner on llama.cpp",
@@ -10,16 +10,21 @@
     "build": "vite build",
     "start": "vite build && electron .",
     "typecheck": "tsc --noEmit",
-    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs scripts/skills.test.cjs scripts/idle.test.cjs scripts/firewall.test.cjs scripts/runtimes.test.cjs scripts/drafts.test.cjs scripts/download.test.cjs scripts/release.test.cjs scripts/privacy.guard.test.cjs scripts/nodeguard.test.cjs scripts/prefs.test.cjs scripts/fileread.test.cjs scripts/images.test.cjs",
+    "test:guard": "node --test scripts/netguard.test.cjs scripts/fit.test.cjs scripts/colibri.test.cjs scripts/icon.test.cjs scripts/installer.test.cjs scripts/willfit.test.cjs scripts/autoswitch.test.cjs scripts/privacy.test.cjs scripts/power.test.cjs scripts/discover.test.cjs scripts/skills.test.cjs scripts/idle.test.cjs scripts/firewall.test.cjs scripts/runtimes.test.cjs scripts/drafts.test.cjs scripts/download.test.cjs scripts/release.test.cjs scripts/privacy.guard.test.cjs scripts/nodeguard.test.cjs scripts/prefs.test.cjs scripts/fileread.test.cjs scripts/images.test.cjs scripts/gaps-batch1.test.cjs scripts/gaps-batch2.test.cjs scripts/gaps-batch3.test.cjs scripts/gaps-batch4.test.cjs scripts/cleardata.test.cjs scripts/wipe.test.cjs scripts/gaps-batch5.test.cjs scripts/gaps-batch6.test.cjs scripts/notes030.test.cjs",
     "installer": "node scripts/installer.cjs",
     "installer:public": "node scripts/installer.cjs --public",
     "check": "npm run typecheck && npm run test:guard && npm run build"
   },
   "dependencies": {
+    "@jitl/quickjs-ffi-types": "0.32.0",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "dompurify": "3.5.1",
+    "fflate": "0.8.4",
     "marked": "18.4.1",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "unpdf": "3.0.0"
   },
   "devDependencies": {
     "@types/react": "19.3.3",

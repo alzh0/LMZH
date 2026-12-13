@@ -98,7 +98,11 @@ async function readGpu() {
       const bits = busBits(name, totalMB);
       return { name, totalMB, memClockMHz: Number(clock) || 0, busBits: bits, bandwidthGBs: gpuBandwidthGBs(Number(clock) || 0, bits) };
     });
-  if (id === 'cuda') return combine(nvidia);
+  // Cards turned off in Settings › Models › Hardware are not counted (the engine cannot see them).
+  const off = require('./hwinfo.cjs').get().gpusOff;
+  // nvidia-smi lists cards in index order (0, 1, ...), the same order as the reading above.
+  const usable = off.length ? nvidia.filter((_, n) => !off.includes(n)) : nvidia;
+  if (id === 'cuda' || id === 'cuda12') return combine(usable);
   // Other engines: the cards they list, without built-in graphics (those share the system memory,
   // so the model runs at system-memory speed and the system-memory rules apply).
   const list = await engines.gpus();
@@ -126,4 +130,7 @@ async function specs() {
   return result;
 }
 
-module.exports = { specs, busBits, gpuBandwidthGBs, ramBandwidthGBs, parseDevices, combine, guessBandwidthGBs };
+/** Reads the hardware again at the next look (after a card was turned on or off). */
+function forget() { cached = null; cachedFor = ''; tries = 0; }
+
+module.exports = { specs, forget, busBits, gpuBandwidthGBs, ramBandwidthGBs, parseDevices, combine, guessBandwidthGBs };

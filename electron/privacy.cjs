@@ -158,6 +158,7 @@ function verdict(internetOn, outsideNow, named) {
 /** What LMZH uses a site for, in plain words. */
 function purpose(host) {
   if (/(^|\.)(huggingface\.co|hf\.co)$/.test(host)) return 'Discover';
+  if (host === 'api.github.com') return 'engine update check';
   if (/(^|\.)(github\.com|githubusercontent\.com)$/.test(host)) return 'engine downloads';
   return '';
 }

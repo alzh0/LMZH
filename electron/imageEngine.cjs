@@ -79,7 +79,36 @@ function freePort() {
   });
 }
 
-const workDir = () => path.join(images.root(), 'engine');
+// The engine's own scratch folder (its key, empty model and output folders, enlarge copies): beside the pictures
+// folder, never inside it, so "Open folder" on the Images page shows only pictures. Under plain Node (tests) it
+// stays inside the test's own private pictures folder.
+function workDir() {
+  const { app } = (() => { const e = require('electron'); return typeof e === 'object' ? e : {}; })();
+  return app && app.getPath ? path.join(app.getPath('userData'), 'image-engine') : path.join(images.root(), 'image-engine');
+}
+
+/**
+ * LMZH 0.3.0 betas kept that scratch folder at <pictures>/engine. It holds no engine (the engines live with the
+ * other engines), only the key and empty folders, plus enlarge copies of pictures: those are wiped, then it goes.
+ * Only that one folder of that name; the pictures' own day folders are never touched. Returns true when removed.
+ */
+function removeOldWorkDir() {
+  const old = path.join(images.root(), 'engine');
+  let st;
+  try { st = fs.lstatSync(old); } catch { return false; }
+  if (!st.isDirectory()) return false; // a link or a file of that name: left alone
+  const { wipeFile } = require('./wipe.cjs');
+  const walk = (dir, depth) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
+      else if (!e.isDirectory()) { try { wipeFile(p); } catch { /* held: tried again next start */ } }
+    }
+    try { fs.rmdirSync(dir); } catch { /* not empty yet */ }
+  };
+  try { walk(old, 0); } catch { return false; }
+  return !fs.existsSync(old);
+}
 const logFile = () => path.join(paths.logsDir(), 'image-engine.log');
 
 let child = null;
@@ -497,8 +526,9 @@ async function upscale(id, factor = 4) {
     throw e;
   } finally {
     job = null;
-    fs.rmSync(input, { force: true });
-    fs.rmSync(output, { force: true });
+    // Copies of the user's picture: wiped, not just removed.
+    const { wipeFile } = require('./wipe.cjs');
+    for (const f of [input, output]) { try { wipeFile(f); } catch { fs.rmSync(f, { force: true }); } }
   }
 }
 
@@ -523,4 +553,4 @@ async function removeEngine(id) {
   }
 }
 
-module.exports = { status, config, setConfig, generate, upscale, chatReady, stop, stopServer, removeEngine, onProgress, cleanRequest, useSavers, startPicture, strengthOf, styleList, LIMITS, MIN_FREE_GIB };
+module.exports = { removeOldWorkDir, workDir, status, config, setConfig, generate, upscale, chatReady, stop, stopServer, removeEngine, onProgress, cleanRequest, useSavers, startPicture, strengthOf, styleList, LIMITS, MIN_FREE_GIB };

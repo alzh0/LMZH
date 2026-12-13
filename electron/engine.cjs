@@ -34,9 +34,20 @@ function memoryArgs(model, plan) {
   return [...a, ...fit.memoryFlags(model), '--fit', 'off'];
 }
 
-/** Would this need more system memory than is free? Then the PC could freeze or crawl. */
-function ramRisk(hostMB, freeMB = Math.round(os.freemem() / 1048576)) {
-  return hostMB > freeMB - RAM_MARGIN_MB ? { needMB: hostMB, freeMB } : null;
+/**
+ * Would this need more system memory than is free? Then the PC could freeze or crawl. `marginMB` is
+ * the memory kept free (Settings › Models › Memory safety check); null turns the check off.
+ */
+function ramRisk(hostMB, freeMB = Math.round(os.freemem() / 1048576), marginMB = RAM_MARGIN_MB) {
+  if (marginMB === null) return null;
+  const margin = Number.isFinite(marginMB) && marginMB >= 0 ? marginMB : RAM_MARGIN_MB;
+  return hostMB > freeMB - margin ? { needMB: hostMB, freeMB } : null;
+}
+
+/** The engine arguments for an embedding model with context `ctx`. */
+function embeddingArgs(ctx) {
+  const n = String(Math.max(512, Math.min(8192, Number(ctx) || 2048)));
+  return ['--embeddings', '--batch-size', n, '--ubatch-size', n];
 }
 
 /** True when a memory plan puts part of the model in system memory. */
@@ -51,7 +62,7 @@ function createEngine(logName = 'engine.log') {
   let logFile = '';
   let loadToken = 0;
   let startError = ''; // why the last engine program could not start (shown instead of a general message)
-  const IDLE = { status: 'idle', phase: '', model: '', file: '', gpuLayers: 0, context: 0, port: 0, key: '', error: '', plan: null, risk: null, load: null, needsSpill: false, contextLowered: 0, idleUnloaded: null, vision: false };
+  const IDLE = { status: 'idle', phase: '', model: '', file: '', gpuLayers: 0, context: 0, port: 0, key: '', error: '', plan: null, risk: null, load: null, needsSpill: false, contextLowered: 0, idleUnloaded: null, vision: false, embedding: false };
   let state = { ...IDLE };
   const listeners = new Set();
 
@@ -138,7 +149,7 @@ function createEngine(logName = 'engine.log') {
 
     set({ status: 'loading', phase: 'planning', model: model.name, file: model.file, gpuLayers: model.gpuLayers,
       context: model.context, error: '', plan: null, risk: null, load: model, needsSpill: false, contextLowered: 0,
-      vision: !!(model.mmproj && fs.existsSync(model.mmproj)) });
+      vision: !!(model.mmproj && fs.existsSync(model.mmproj)), embedding: !!model.embedding });
     let plan = null;
     if (model.mode !== 'manual') {
       try { plan = await fit.plan(logDir, model); } catch (e) {
@@ -170,7 +181,7 @@ function createEngine(logName = 'engine.log') {
       set({ context: ctx, contextLowered: ctx });
     }
     const hostMB = plan ? plan.hostMB : 0;
-    const risk = ramRisk(hostMB);
+    const risk = ramRisk(hostMB, undefined, model.ramMarginMB === undefined ? RAM_MARGIN_MB : model.ramMarginMB);
     if (risk && !force) { set({ status: 'risky', phase: '', plan, risk }); return state; }
 
     let port;
@@ -203,6 +214,12 @@ function createEngine(logName = 'engine.log') {
       ...(model.mmproj && fs.existsSync(model.mmproj) ? ['--mmproj', model.mmproj] : []),
       // A draft model guesses ahead and this model checks the guesses: the same answers, written faster.
       ...(model.draft && fs.existsSync(model.draft) ? drafts.draftArgs(model) : []),
+      // An embedding model (it turns text into numbers for search): the engine serves /v1/embeddings,
+      // and a whole text up to the context length fits in one batch (embedding models read it at once).
+      ...(model.embedding ? embeddingArgs(model.context) : []),
+      // The engine log level (Settings › Models › Engines; the engine's default unless changed).
+      // Only the two known forms pass, so nothing else can ever reach the engine's command line this way.
+      ...(Array.isArray(model.logArgs) && model.logArgs.length === 2 && model.logArgs[0] === '-lv' && ['1', '4'].includes(model.logArgs[1]) ? model.logArgs : []),
     ], { windowsHide: true, stdio: ['ignore', log, log], env: engines.childEnv({ LLAMA_API_KEY: key }) }); } catch (e) {
       try { fs.closeSync(log); } catch { /* already closed */ }
       set({ status: 'error', phase: '', error: `The engine could not start: ${e.message}` });
@@ -301,7 +318,7 @@ function hook(inst) {
 hook(current);
 
 module.exports = {
-  createEngine, memoryArgs, ramRisk,
+  createEngine, memoryArgs, ramRisk, embeddingArgs,
   load: (...a) => current.load(...a),
   unload: () => current.unload(),
   ensureStopped: (...a) => current.ensureStopped(...a),

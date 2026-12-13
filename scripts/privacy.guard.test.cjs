@@ -38,10 +38,16 @@ const PATTERNS = {
 // What each approved call is for. Outside sites are reached only while Internet access is on.
 const APPROVED = {
   'electron/apiServer.cjs': { 'node:http(s)': 1 }, // the Local server, listening on this PC only
+  // Settings › Help › Check for LMZH updates (LMZH's own GitHub releases), on a click only, Internet access on only.
+  // Privacy Policy: "checking GitHub for new LMZH versions".
+  'electron/appUpdate.cjs': { 'net.fetch': 1 },
   'electron/colibri.cjs': { 'node:net/tls/dgram': 1, fetch: 1 }, // a free port on 127.0.0.1; Colibri's own server on 127.0.0.1
   'electron/discover.cjs': { 'net.fetch': 2 }, // Hugging Face search and model downloads, Internet access on only
+  'electron/docsearch.cjs': { fetch: 1 }, // document search: the embedding model's own engine on 127.0.0.1
   'electron/engine.cjs': { 'node:net/tls/dgram': 1, fetch: 2 }, // a free port; llama-server's health and slots on 127.0.0.1
-  'electron/engines.cjs': { 'net.fetch': 1 }, // engine downloads the user asks for (GitHub releases), Internet access on only
+  // Engine downloads and updates the user asks for (GitHub releases), and Check for updates (GitHub's release list, on a
+  // click only), Internet access on only. Privacy Policy: "checking for and downloading engines and engine updates from GitHub".
+  'electron/engines.cjs': { 'net.fetch': 2 },
   'electron/helper.cjs': { 'node:net/tls/dgram': 1, fetch: 2 }, // the helper AI's own server on 127.0.0.1
   'electron/imageEngine.cjs': { 'node:net/tls/dgram': 1, fetch: 1 }, // a free port; the picture engine's own server on 127.0.0.1 (Images)
   'electron/hub.cjs': { 'net.fetch': 1, openExternal: 1 }, // the skills Hub (GitHub), Internet access on only; its share page in the browser
@@ -57,6 +63,7 @@ const APPROVED_HOSTS = new Set([
   '127.0.0.1', 'localhost', 'example.com',
   'huggingface.co', // Discover (search and downloads)
   'github.com', // engine downloads from llama.cpp's releases, Report a problem, the Hub's share page
+  'api.github.com', // Settings › Models › Engines › Check for updates: llama.cpp's release list with each file's sha256 (on a click only)
   'raw.githubusercontent.com', // the skills Hub's files
   // XML namespace names written inside each picture's AI-generated mark (Images); names only, never connected to.
   'cv.iptc.org', 'iptc.org', 'www.w3.org', 'purl.org',
@@ -64,10 +71,12 @@ const APPROVED_HOSTS = new Set([
 
 // Main-process files that may reach outside this PC: each must check the Internet access setting itself
 // (on top of the session's offline lock).
-const OUTSIDE = ['electron/discover.cjs', 'electron/engines.cjs', 'electron/hub.cjs', 'electron/privacy.cjs'];
+const OUTSIDE = ['electron/appUpdate.cjs', 'electron/discover.cjs', 'electron/engines.cjs', 'electron/hub.cjs', 'electron/privacy.cjs'];
 
 // Runtime dependencies (shipped inside the app). A new one is reviewed for network use and licence first.
-const RUNTIME_DEPS = ['dompurify', 'marked', 'react', 'react-dom'];
+// Reviewed for network use: fflate (unzips Office files in memory), unpdf (pdf.js text reading from bytes given to it,
+// never a URL), quickjs-emscripten-core and its WebAssembly build (the code runner's sandbox, loaded from LMZH's own files).
+const RUNTIME_DEPS = ['@jitl/quickjs-ffi-types', '@jitl/quickjs-wasmfile-release-sync', 'dompurify', 'fflate', 'marked', 'quickjs-emscripten-core', 'react', 'react-dom', 'unpdf'];
 
 // Words that name tracking, analytics, telemetry or crash-report packages (matched against each part of a
 // package name, so "has-tostringtag" is not "gtag").

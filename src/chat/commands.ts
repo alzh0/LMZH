@@ -200,7 +200,7 @@ export async function runCommand(c: CommandContext, name: string, arg: string): 
     case '?words':
       return note('Not run', [`/${arg} takes no words after it, so your text was kept. Send /${arg} alone, or remove the "/" to send the text as a message.`], undefined, true);
     case '?':
-      return note('No such command', [`There is no command or skill turned on named /${arg}. Type /help for the commands, or /skills for your skills.`], undefined, true);
+      return note('Unknown command', [`/${arg} is not a command or one of your skills. Type /help to see the commands, or /skills for your skills.`]);
     default:
       return null;
   }

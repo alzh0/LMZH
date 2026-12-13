@@ -41,6 +41,41 @@
     ${if} ${isUpdated}
       Abort ; an update keeps what the user chose before (and never asks)
     ${endIf}
+    ; The folder chosen on the page before: this installer never asks for administrator rights, so a folder
+    ; this Windows user cannot write to (Program Files and the like) gets a page that says so, with Next off,
+    ; and Back returns to the folder page. A folder made only for this check is removed again.
+    StrCpy $1 ""
+    IfFileExists "$INSTDIR\*.*" +2 0
+      StrCpy $1 "made"
+    ClearErrors
+    CreateDirectory "$INSTDIR"
+    FileOpen $0 "$INSTDIR\lmzh-write-check.tmp" w
+    ${if} ${Errors}
+      ${if} $1 == "made"
+        RMDir "$INSTDIR"
+      ${endIf}
+      !insertmacro MUI_HEADER_TEXT "Choose another folder" "LMZH cannot be installed in this folder."
+      nsDialogs::Create 1018
+      Pop $0
+      ${if} $0 == error
+        Abort
+      ${endIf}
+      ${NSD_CreateLabel} 0 0 100% 30u "This folder needs administrator rights, and LMZH installs for your Windows user only, without them."
+      Pop $0
+      ${NSD_CreateLabel} 0 36u 100% 30u "Press Back and choose a folder inside your own user folder, such as the one suggested at first."
+      Pop $0
+      GetDlgItem $0 $HWNDPARENT 1
+      EnableWindow $0 0
+      nsDialogs::Show
+      Return
+    ${endIf}
+    FileClose $0
+    Delete "$INSTDIR\lmzh-write-check.tmp"
+    ${if} $1 == "made"
+      RMDir "$INSTDIR"
+    ${endIf}
+    GetDlgItem $0 $HWNDPARENT 1
+    EnableWindow $0 1
     ; Rules already there (a reinstall): the page says they are brought up to date.
     nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (Get-NetFirewallRule -Group 'LMZH offline mode' -ErrorAction SilentlyContinue) { exit 3 }"`
     Pop $lmzhRulesThere

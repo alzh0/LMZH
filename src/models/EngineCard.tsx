@@ -17,7 +17,7 @@ export function EngineCard({ onPrivacy, onChanged }: { onPrivacy?: () => void; o
     let live = true;
     window.lmzh.engines.status().then((s) => { if (live) { setSt(s); setJob(s.job); } });
     const off = window.lmzh.engines.onProgress((j) => {
-      if (j && j.kind === 'image') return; // a picture engine download (the Images page shows it)
+      if (j && j.kind && j.kind !== 'chat') return; // a picture engine or speech download (shown where it was started)
       setJob(j);
       if (j && j.state !== 'downloading' && j.state !== 'unpacking') window.lmzh.engines.status().then((s) => { setSt(s); onChanged?.(); });
     });
@@ -43,7 +43,7 @@ export function EngineCard({ onPrivacy, onChanged }: { onPrivacy?: () => void; o
     setError('');
     try { setSt(await fn()); onChanged?.(); } catch (e) { setError(String((e as Error).message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); }
   };
-  const vendorOf = (id: EngineId) => (id === 'rocm' ? VENDOR.amd : id === 'sycl' ? 'Intel Arc' : id === 'cuda' ? VENDOR.nvidia : '');
+  const vendorOf = (id: EngineId) => (id === 'rocm' ? VENDOR.amd : id === 'sycl' ? 'Intel Arc' : id === 'cuda' || id === 'cuda12' ? VENDOR.nvidia : '');
 
   return (
     <section className="card engine-card" id="engine-card">
@@ -60,7 +60,9 @@ export function EngineCard({ onPrivacy, onChanged }: { onPrivacy?: () => void; o
       {offer && !busy && (
         <div className="row engine-offer">
           <div className="row-sub">
-            Your {vendorOf(offer.id)} graphics card can run models faster with the <b>{label(offer.id)}</b> engine, a one-time {mb(offer.download)} download from llama.cpp's official release.
+            {offer.id === 'cuda12'
+              ? <>Your NVIDIA driver is older than the built-in engine needs (CUDA 13 needs driver 580 or newer). Update the driver from NVIDIA, or use the <b>{label(offer.id)}</b> engine, a one-time {mb(offer.download)} download from llama.cpp's official release.</>
+              : <>Your {vendorOf(offer.id)} graphics card can run models faster with the <b>{label(offer.id)}</b> engine, a one-time {mb(offer.download)} download from llama.cpp's official release.</>}
             {!internet.on && <> It needs Internet access: turn it on in Settings <button className="link-btn" onClick={onPrivacy}>here</button>.</>}
           </div>
           <button className="btn" disabled={!internet.on} onClick={() => run(() => window.lmzh.engines.download(offer.id))}>Download</button>

@@ -58,8 +58,12 @@ run('installer', [path.join(root, 'node_modules', 'electron-builder', 'cli.js'),
 // On GitHub's build computers there is no personal user: the account is a generic "runner", and the
 // upstream engines (also built on GitHub) carry that name in their build paths, so the check is skipped there.
 const onGitHub = process.env.GITHUB_ACTIONS === 'true' && /^runner(admin)?$/i.test(require('node:os').userInfo().username);
+// A Linux build as root (a build container or WSL): "root" and "/root" are in countless library and
+// browser files and name no person, so the check below would refuse every build.
+const asRoot = linux && require('node:os').userInfo().username === 'root';
+if (isPublic && asRoot) console.log('Built as root: the personal-name check does not apply (no personal user name).');
 if (isPublic && onGitHub) console.log('Built on GitHub Actions (user "runner"): the personal-name check is not needed.');
-if (isPublic && !onGitHub) {
+if (isPublic && !onGitHub && !asRoot) {
   const os = require('node:os');
   const unpacked = path.join(root, 'release', linux ? 'linux-unpacked' : arm ? 'win-arm64-unpacked' : 'win-unpacked');
   const needles = [os.userInfo().username, os.homedir()].filter((x) => x && x.length >= 3)

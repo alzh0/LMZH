@@ -1,3 +1,4 @@
+import { DownloadsButton } from './DownloadsButton';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChatSettingsPanel } from '../chat/ChatSettingsPanel';
 import { PresetPicker } from '../chat/PresetPicker';
@@ -63,7 +64,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
     e.preventDefault();
     setDragging(false);
     if (!e.dataTransfer.files.length) return;
-    const { added, skipped } = await readDropped(e.dataTransfer.files);
+    const { added, skipped } = await readDropped(e.dataTransfer.files, prefs.prefs.modelOpts.pictureMax);
     setAttachments((a) => [...a, ...added]);
     setNotice(skipped.length ? `Not attached: ${skipped.join(', ')}. Text files up to 1 MB and pictures up to 10 MB.` : (added.some((a) => a.image) && !engine.vision ? 'The model loaded now cannot see pictures: choose one marked "Sees pictures".' : ''));
   };
@@ -141,7 +142,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
       onDrop={onDrop}>
-      {dragging && <div className="drop-hint">Drop text files or pictures to add them to your message</div>}
+      {dragging && <div className="drop-hint">Drop text files, Word, PowerPoint, Excel or PDF files, or pictures to add them to your message</div>}
       <header className="topbar">
         {/* Where you are ("Project / chat") at the top left. */}
         <div className="where">
@@ -151,6 +152,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
         </div>
         <div className="topbar-right">
           {power.price.show && chatWh > 0 && <span className="energy-pill" data-tip-pos="below" data-tip={`Electricity for this chat's replies (graphics card): ${whText(chatWh)} ≈ ${costText(chatWh, power.price)}`}><IconBolt />{costText(chatWh, power.price)}</span>}
+          <DownloadsButton />
           <PresetPicker settings={chat.settings} api={presets} onApply={chat.setSettings} onSaveDefault={onSaveDefault} />
           <button className={`icon-btn ${panel ? 'on' : ''}`} onClick={() => setPanel((p) => !p)} aria-label="Chat settings" data-tip="Chat settings" data-tip-pos="below-end"><IconSliders /></button>
         </div>
@@ -171,6 +173,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
                 onRetry: () => chat.retry(i), onEdit: (t) => chat.edit(i, t), onVersion: (k) => chat.showVersion(i, k), showEnergy: power.price.show,
                 onFiles: chat.answerFiles, onFileSetting: onFileSetting ?? onPrivacy, onTool: chat.answerTool, onOpenImages: onImages, pinned: chat.pinned, onPin: chat.setPin,
                 onBranch: m.role === 'assistant' && m.status !== 'streaming' ? () => { chat.branchFrom(i).then(() => onListChanged()); } : undefined,
+                last: i === chat.messages.length - 1,
               }} />
             ))}</div>
           </div>
@@ -181,7 +184,7 @@ export function ChatScreen({ engine, chat, models, onManage, onModelSettings, on
         </>
       )}
     </div>
-    {panel && <ChatSettingsPanel settings={chat.settings} onChange={chat.setSettings} onSaveDefault={onSaveDefault} onSavePreset={(n, st) => presets.save(n, st)} onClose={() => setPanel(false)} />}
+    {panel && <ChatSettingsPanel settings={chat.settings} onChange={chat.setSettings} onSaveDefault={onSaveDefault} onSavePreset={(n, st, id) => presets.save(n, st, id)} presetList={presets.presets} onClose={() => setPanel(false)} engine={engine} />}
     </div>
   );
 }

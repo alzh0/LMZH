@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { ico, SIZES } = require('./make-ico.cjs');
 const config = require('../electron-builder.config.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
 
 test('icon.ico holds every size, 256 as PNG', () => {
   const b = ico();
@@ -19,6 +21,15 @@ test('installer is per user, with no admin prompt', () => {
   assert.strictEqual(config.nsis.perMachine, false);
   assert.strictEqual(config.nsis.allowElevation, false);
   assert.strictEqual(config.nsis.oneClick, false);
+});
+
+test('the install folder can be chosen; a folder that needs admin rights gets a plain page, not an error mid-install', () => {
+  assert.strictEqual(config.nsis.allowToChangeInstallationDirectory, true);
+  const nsh = fs.readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8');
+  assert.match(nsh, /FileOpen \$0 "\$INSTDIR\\lmzh-write-check\.tmp" w/);
+  assert.match(nsh, /"Choose another folder"/);
+  assert.match(nsh, /GetDlgItem \$0 \$HWNDPARENT 1\s+EnableWindow \$0 0/, 'Next is off on that page');
+  assert.doesNotMatch(nsh, /MessageBox/, 'no Windows message box (its buttons follow the Windows language)');
 });
 
 test('installer never removes the user data on its own and never auto-updates', () => {

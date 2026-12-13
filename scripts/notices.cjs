@@ -30,6 +30,11 @@ for (const p of shipped) {
   const files = fs.existsSync(p.dir) ? fs.readdirSync(p.dir).filter((f) => LICENSE_FILES.test(f)) : [];
   if (!files.length) throw new Error(`No license file found for ${p.name}`);
   for (const f of files) out.push(fs.readFileSync(path.join(p.dir, f), 'utf8').trim(), '');
+  // Libraries a package bundles inside itself (unpdf: Mozilla's pdf.js and its decoders), each with its license.
+  const inner = path.join(p.dir, 'dist', 'licenses');
+  if (fs.existsSync(inner)) {
+    for (const f of fs.readdirSync(inner).sort()) out.push(`Included in ${p.name}: ${f.replace(/^LICENSE_/, '')}`, fs.readFileSync(path.join(inner, f), 'utf8').trim(), '');
+  }
 }
 
 // 2. The engines and other parts, from licenses/.
@@ -49,6 +54,8 @@ const parts = [
   ['Linux build only: Python 3.13 standalone build and the OpenMP runtime', 'python-standalone-linux-NOTICE.txt'],
   ['Linux build only: Python 3.13 (standalone build), Copyright Python Software Foundation', 'python-3.13-linux-LICENSE.txt'],
   ['Linux build only: GCC runtime library libgomp (OpenMP), Copyright Free Software Foundation', 'gcc-runtime-libgomp-copyright.txt'],
+  ['whisper.cpp build b5907 (speech to text; downloaded on request, not shipped in the installer), Copyright The ggml authors', 'whisper.cpp-LICENSE.txt'],
+  ['Whisper "base" speech model (downloaded on request, never shipped), Copyright OpenAI, converted to GGML by the whisper.cpp project', 'openai-whisper-model-LICENSE.txt'],
   ['Linux build only: English (US) spelling dictionary, from SCOWL by Kevin Atkinson and others, as packaged by the Chromium project', 'hunspell-en_US-README.txt'],
 ];
 for (const [title, file] of parts) {

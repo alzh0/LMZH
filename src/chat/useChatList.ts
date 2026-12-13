@@ -1,10 +1,27 @@
 // The saved chats in the sidebar: search, rename, star, delete with Undo.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatSummary } from '../lmzh';
+import type { ChatBehave, ChatSummary } from '../lmzh';
 
-const UNDO_MS = 6000;
+// Undo shows for a little under the 10 seconds the main process keeps a deleted chat before wiping it
+// (electron/chats.cjs UNDO_MS), so a click on Undo always arrives in time.
+const UNDO_MS = 9500;
 
-export function useChatList() {
+/**
+ * The chat list's order (Settings › General › Chat options): last used (the default, newest first),
+ * created, or name; either way round.
+ */
+export function sortChats(list: ChatSummary[], sort: ChatBehave['sort'] = 'used', dir: ChatBehave['sortDir'] = 'desc'): ChatSummary[] {
+  const by = sort === 'name'
+    ? (a: ChatSummary, b: ChatSummary) => a.title.localeCompare(b.title, 'en', { sensitivity: 'base', numeric: true })
+    : sort === 'created'
+      ? (a: ChatSummary, b: ChatSummary) => a.createdAt - b.createdAt
+      : (a: ChatSummary, b: ChatSummary) => a.updatedAt - b.updatedAt;
+  // Names read A to Z when "up"; dates newest first when "down".
+  const k = dir === 'asc' ? 1 : -1;
+  return [...list].sort((a, b) => by(a, b) * k || b.updatedAt - a.updatedAt);
+}
+
+export function useChatList(order?: Pick<ChatBehave, 'sort' | 'sortDir'>) {
   const [all, setAll] = useState<ChatSummary[]>([]);
   const [query, setQuery] = useState('');
   const [matches, setMatches] = useState<Set<string> | null>(null);
@@ -24,7 +41,7 @@ export function useChatList() {
     return () => { live = false; clearTimeout(t); };
   }, [query, all]);
 
-  const shown = matches ? all.filter((c) => matches.has(c.id)) : all;
+  const shown = sortChats(matches ? all.filter((c) => matches.has(c.id)) : all, order?.sort, order?.sortDir);
 
   const rename = useCallback(async (id: string, title: string) => {
     await window.lmzh.chats.update(id, { title }); await refresh();
@@ -42,7 +59,7 @@ export function useChatList() {
   const undo = useCallback(async () => {
     if (!deleted) return;
     clearTimeout(undoTimer.current);
-    await window.lmzh.chats.restore(deleted.id);
+    await window.lmzh.chats.restore(deleted.id); // false when it was already wiped: nothing comes back
     setDeleted(null);
     await refresh();
   }, [deleted, refresh]);

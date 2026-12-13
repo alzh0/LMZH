@@ -21,9 +21,13 @@ const closeToTray = () => {
 let quitting = false;
 let loginForTest = false;
 
-function mainWindow() { return BrowserWindow.getAllWindows()[0] || null; }
+/** The main window (never the engine log's own window). */
+function mainWindow() { return BrowserWindow.getAllWindows().find((w) => !w.lmzhLog && !w.isDestroyed()) || null; }
+
+let maker = null; // opens a new main window (main.cjs), after the window was closed while the server kept running
 
 function show(win = mainWindow()) {
+  if (!win && maker) win = maker();
   if (!win) return null;
   if (win.isMinimized()) win.restore();
   win.show();
@@ -41,17 +45,42 @@ function newChat() {
   if (win) win.webContents.send('app:quick-entry');
 }
 
+/** The tray menu; while the Local server runs it says so, with a way to stop it. */
+function trayMenu() {
+  const api = require('./apiServer.cjs');
+  const st = api.status();
+  return Menu.buildFromTemplate([
+    { label: 'Open LMZH', click: () => show() },
+    { label: 'New chat', click: newChat },
+    ...(st.running ? [{ type: 'separator' }, { label: `Local server on port ${st.activePort}`, enabled: false },
+      { label: 'Stop the local server', click: () => { api.stop().catch(() => {}); } }] : []),
+    { type: 'separator' },
+    { label: 'Quit LMZH', click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+function refreshTray() {
+  if (!tray) return;
+  const st = require('./apiServer.cjs').status();
+  tray.setToolTip(st.running ? `LM Manager LMZH (local server on port ${st.activePort})` : 'LM Manager LMZH');
+  tray.setContextMenu(trayMenu());
+}
+
 function makeTray() {
   if (TEST || tray) return;
   tray = new Tray(trayImage());
-  tray.setToolTip('LM Manager LMZH');
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open LMZH', click: () => show() },
-    { label: 'New chat', click: newChat },
-    { type: 'separator' },
-    { label: 'Quit LMZH', click: () => { quitting = true; app.quit(); } },
-  ]));
+  refreshTray();
+  require('./apiServer.cjs').onEvent((kind) => { if (kind === 'state') refreshTray(); });
   tray.on('click', () => show());
+}
+
+/**
+ * Whether LMZH keeps running with no window: only with a tray icon (to open it again or quit), while the
+ * Local server runs and the user chose "Keep the server running when the window is closed".
+ */
+function keepAliveWhen({ hasTray, quitting: q, running, keepRunning }) { return !!hasTray && !q && !!running && !!keepRunning; }
+function keepAlive() {
+  const api = require('./apiServer.cjs');
+  return keepAliveWhen({ hasTray: !!tray, quitting, running: api.running(), keepRunning: api.status().keepRunning });
 }
 
 function applyQuickEntry() {
@@ -77,6 +106,14 @@ function loginOn() {
 
 /** Zoom keys and the saved zoom for a window; close to tray for the main one. */
 function attach(win) {
+  attachZoom(win);
+  win.on('close', (e) => {
+    if (!quitting && !TEST && tray && closeToTray()) { e.preventDefault(); win.hide(); }
+  });
+}
+
+/** Ctrl+= / Ctrl+- / Ctrl+0 and the saved zoom, for any LMZH window. */
+function attachZoom(win) {
   const zoom = () => Number(settings.get().zoom) || 0;
   win.webContents.on('did-finish-load', () => win.webContents.setZoomLevel(zoom()));
   win.webContents.on('before-input-event', (e, input) => {
@@ -90,9 +127,6 @@ function attach(win) {
     z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
     settings.update({ zoom: z });
     win.webContents.setZoomLevel(z);
-  });
-  win.on('close', (e) => {
-    if (!quitting && !TEST && tray && closeToTray()) { e.preventDefault(); win.hide(); }
   });
 }
 
@@ -123,4 +157,4 @@ function set(patch) {
   return status();
 }
 
-module.exports = { attach, start, status, set, show, trayImage };
+module.exports = { attach, attachZoom, start, status, set, show, trayImage, keepAlive, keepAliveWhen, mainWindow, setMaker: (fn) => { maker = fn; } };

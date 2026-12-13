@@ -100,7 +100,7 @@ module.exports = {
     oneClick: false,
     perMachine: false,
     allowElevation: false,
-    allowToChangeInstallationDirectory: false,
+    allowToChangeInstallationDirectory: true, // a folder page (the per-user folder suggested; no admin rights asked)
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: 'LM Manager LMZH',

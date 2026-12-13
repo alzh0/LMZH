@@ -27,13 +27,34 @@ function list() {
   return s.presets;
 }
 
-/** Adds a preset, or replaces the one with the same id. */
-function save(p) {
+// Load settings a preset may keep (Settings › General › Developer options › "Presets keep load settings").
+const KV = ['f16', 'q8_0', 'q4_0'];
+const FA = ['auto', 'on', 'off'];
+const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
+/** A model's load settings, cleaned (null when there is nothing usable). No file path is kept. */
+function cleanLoad(x) {
+  if (!x || typeof x !== 'object') return null;
+  const ctx = Number(x.context);
+  return {
+    mode: x.mode === 'manual' ? 'manual' : 'auto',
+    gpuLayers: Number.isInteger(x.gpuLayers) ? Math.max(0, Math.min(999, x.gpuLayers)) : 999,
+    cpuMoe: Number.isInteger(x.cpuMoe) ? Math.max(0, Math.min(999, x.cpuMoe)) : 0,
+    context: CONTEXTS.includes(ctx) ? ctx : 16384,
+    kvCache: KV.includes(x.kvCache) ? x.kvCache : 'f16',
+    flashAttn: FA.includes(x.flashAttn) ? x.flashAttn : 'auto',
+  };
+}
+
+/**
+ * Adds a preset, or replaces the one with the same id. `load` (the loaded model's settings, given by the
+ * main process, never by the window) is kept only when that option is on.
+ */
+function save(p, load = null) {
   const name = String(p?.name || '').trim().slice(0, 60);
   if (!name) throw new Error('A preset needs a name.');
   const all = list();
   const id = p.id && all.some((x) => x.id === p.id) ? p.id : crypto.randomUUID();
-  const entry = { id, name, settings: cleanSettings(p.settings) };
+  const entry = { id, name, settings: cleanSettings(p.settings), ...(cleanLoad(load) ? { load: cleanLoad(load) } : {}) };
   const next = all.some((x) => x.id === id) ? all.map((x) => (x.id === id ? entry : x)) : [...all, entry];
   settings.update({ presets: next });
   return next;
@@ -45,4 +66,4 @@ function remove(id) {
   return next;
 }
 
-module.exports = { list, save, remove };
+module.exports = { list, save, remove, cleanLoad };

@@ -8,13 +8,24 @@ import { applyTheme, savedTheme, type ThemeChoice } from '../theme';
 import { useInternet } from '../useInternet';
 import { BUILT_IN_STYLES, type PrefsApi } from '../prefs';
 import type { ChatFont, ChatStyle, DesktopStatus } from '../lmzh';
-import { IconImage, IconCube, IconHelp, IconMonitor, IconPalette, IconPen, IconSearch, IconShield, IconUser, IconX } from './Icons';
+import { IconImage, IconCube, IconHelp, IconMonitor, IconPalette, IconPen, IconSearch, IconShield, IconSliders, IconUser, IconX } from './Icons';
+import { ScannerCard } from './SkillsToolsCard';
+import { CodeRunnerCard } from './CodeRunnerCard';
 import { AutoSwitchCard } from '../models/AutoSwitchCard';
 import { PrivacyCard } from './PrivacyCard';
 import { PowerPriceRow } from '../models/PowerCard';
 import { HelperCard } from '../models/HelperCard';
 import { SidebarCard } from './SidebarCard';
 import { ImagesSettings } from '../images/ImagesSettings';
+import { ChatLookCard, ChatOptionsCard, ModelOptsCard } from './ChatOptionsCards';
+import { AdvancedCard, SidebarMeterRow } from './AdvancedCards';
+import { ClearDataCard } from './ClearDataCard';
+import { SpeechCard } from './SpeechCard';
+import { HelpCard } from './HelpCard';
+import { AllowedToolsCard } from './AllowedToolsCard';
+import { HardwareCard } from '../models/HardwareCard';
+import { DocSearchRow } from '../models/DocSearchRow';
+import { EnginesFold } from '../models/EnginesFold';
 
 const FONTS: { id: ChatFont; label: string }[] = [
   { id: 'default', label: 'Default' }, { id: 'sans', label: 'Inter' },
@@ -120,21 +131,22 @@ function DesktopCard({ onShortcuts }: { onShortcuts: () => void }) {
 }
 
 const SECTIONS = [
-  { id: 'general', label: 'General', icon: <IconUser />, words: 'profile name call you personal preferences spelling typos mistakes misspelled' },
-  { id: 'appearance', label: 'Appearance', icon: <IconPalette />, words: 'theme colours colors light dark windows chat font dyslexia serif sans sidebar tabs menu order hide show places' },
+  { id: 'general', label: 'General', icon: <IconUser />, words: 'profile name call you personal preferences spelling spell check checker red line underline suggestions typos mistakes misspelled chat options send enter shift ctrl+r retry double-click edit rename automatic chat names titles token count chat list order sort advanced mode developer options debug info presets load settings speech to text microphone voice dictation whisper' },
+  { id: 'appearance', label: 'Appearance', icon: <IconPalette />, words: 'theme colours colors light dark windows chat font dyslexia serif sans sidebar tabs menu order hide show places chat look bubbles plain full width text size weight reply info speed plain text markdown thoughts thinking fade sidebar side left right processor memory meter cpu ram' },
   { id: 'styles', label: 'Styles', icon: <IconPen />, words: 'style normal concise explanatory formal create writing' },
-  { id: 'models', label: 'Models', icon: <IconCube />, words: 'auto model switch quick strong helper ai power heat energy electricity price cost idle unload free graphics spill spilling ram system memory graphics vram' },
+  { id: 'models', label: 'Models', icon: <IconCube />, words: 'auto model switch quick strong helper ai power heat energy electricity price cost idle unload free graphics spill spilling ram system memory graphics vram picture size limit pixels context length new models safety check load anyway alt file names hardware processor cpu avx avx2 arm x86 ram vram graphics card gpu meter copy hardware info reset document search embeddings rag long files conversation memory kv cache offload engines engine version update check for updates cuda 12 13 vulkan rocm sycl remove unused log level llama.cpp' },
   { id: 'images', label: 'Images', icon: <IconImage />, words: 'images pictures picture engine stable diffusion keep loaded prompt inside file ai generated mark label delete pictures folder unload beta' },
+  { id: 'skills', label: 'Skills', icon: <IconSliders />, words: 'skills tools code runner javascript run code sandbox scanner nvidia skillspector check skills mcp servers tools you allowed always allow' },
   { id: 'desktop', label: 'Desktop app', icon: <IconMonitor />, words: 'login startup quick entry hotkey tray zoom keyboard shortcuts' },
-  { id: 'privacy', label: 'Privacy', icon: <IconShield />, words: 'internet access offline online connections export data backup proof check network traffic seal allow files reading folders' },
-  { id: 'help', label: 'Help', icon: <IconHelp />, words: 'report a problem bug issue github version about support' },
+  { id: 'privacy', label: 'Privacy', icon: <IconShield />, words: 'internet access offline online connections export data backup proof check network traffic seal allow files reading folders recently deleted chats bin trash restore delete forever clear data delete all chats clear all memories forget name preferences always allow permissions tools you allowed take back' },
+  { id: 'help', label: 'Help', icon: <IconHelp />, words: 'report a problem bug issue github version about support check for updates lmzh update stable beta channel logs folder data folder path' },
 ] as const;
 type SectionId = typeof SECTIONS[number]['id'];
 
 /** Settings, a window over the app: a menu on the left (with search), the rows on the right. */
 export type SettingsSection = typeof SECTIONS[number]['id'];
 
-export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, focus }: { prefs: PrefsApi; onShortcuts: () => void; onClose: () => void; start?: SettingsSection; onReport?: () => void; focus?: { sel: string; n: number } | null }) {
+export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, focus, onChatsChanged, onOpenSkills }: { prefs: PrefsApi; onShortcuts: () => void; onClose: () => void; start?: SettingsSection; onReport?: () => void; focus?: { sel: string; n: number } | null; onChatsChanged?: () => void; onOpenSkills?: () => void }) {
   const [theme, setTheme] = useState<ThemeChoice>(savedTheme());
   const [query, setQuery] = useState('');
   const [current, setCurrent] = useState<SectionId>(start ?? 'general');
@@ -155,12 +167,14 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
   // Opened at one section (a "here" link, the model menu): that tab is the one shown.
   useEffect(() => { if (start) go(start); }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
   // A link that points at one setting: it comes into view and is lit for a moment, in the same soft
-  // colour as the sidebar's chosen item, then fades.
+  // colour as the sidebar's chosen item, then fades. Links inside Settings ask for it too (`flashAt`).
+  const [localFocus, setLocalFocus] = useState<{ sel: string; n: number } | null>(null);
+  const target = localFocus && (!focus || localFocus.n > focus.n) ? localFocus : focus;
   useEffect(() => {
-    if (!focus) return;
+    if (!target) return;
     let off = 0;
     const t = setTimeout(() => {
-      const el = content.current?.querySelector(focus.sel);
+      const el = content.current?.querySelector(target.sel);
       const row = (el?.closest('.row, .setting') ?? el) as HTMLElement | null;
       if (!row) return;
       row.scrollIntoView({ block: 'center' });
@@ -170,7 +184,7 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
       off = window.setTimeout(() => row.classList.remove('setting-flash'), 2600);
     }, 140);
     return () => { clearTimeout(t); clearTimeout(off); };
-  }, [focus]);
+  }, [target]);
   // Escape closes Settings, unless the shortcut list is open on top of it.
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
@@ -197,6 +211,8 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
     setCurrent(id);
     content.current?.scrollTo({ top: 0 });
   };
+  // Every "turn on Internet access" link: Privacy opens, and the switch comes into view and glows.
+  const goInternet = () => { go('privacy'); setLocalFocus({ sel: '.internet-toggle', n: Date.now() }); };
   const [exporting, setExporting] = useState(false);
   const doExport = async () => {
     if (exporting) return;
@@ -254,11 +270,19 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
                 </div>
                 <div className="card">
                   <Row title="Understand spelling mistakes" sub={p.typoHelp
-                    ? 'On. Every chat tells the model you may misspell words, so it reads "kideny" as kidney instead of saying it does not know the word.'
+                    ? 'On. Every chat tells the model you may misspell words, so it reads "resturant" as restaurant instead of getting stuck on the word.'
                     : 'Off. Models read your words exactly as typed.'}>
                     <Switch on={p.typoHelp} label="Understand spelling mistakes" onChange={(v) => prefs.set({ typoHelp: v })} />
                   </Row>
+                  <Row title="Check spelling" sub={p.spellCheck
+                    ? 'On. A red line marks a misspelled word in the message box; right-click it for suggestions. Uses the spell checker built into your system (on Linux, the English dictionary that comes with LMZH), so nothing is downloaded.'
+                    : 'Off. No red lines under misspelled words.'}>
+                    <Switch on={p.spellCheck} label="Check spelling" onChange={(v) => prefs.set({ spellCheck: v })} />
+                  </Row>
                 </div>
+                <ChatOptionsCard prefs={prefs} Switch={Switch} open={!!q} />
+                <SpeechCard onPrivacy={goInternet} />
+                <AdvancedCard prefs={prefs} Switch={Switch} />
               </section>
             )}
 
@@ -281,7 +305,9 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
                     </div>
                   </Row>
                 </div>
+                <ChatLookCard prefs={prefs} Switch={Switch} open={!!q} />
                 <SidebarCard prefs={prefs} Switch={Switch} />
+                <SidebarMeterRow prefs={prefs} Switch={Switch} />
               </section>
             )}
 
@@ -317,10 +343,13 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
             {shown('models') && (
               <section className="settings-section" id="settings-models">
                 <h3>Models</h3>
-                <div className="card"><SpillRow /><IdleRow /></div>
+                <div className="card"><SpillRow /><IdleRow /><DocSearchRow /></div>
                 <HelperCard Switch={Switch} />
                 <AutoSwitchCard Switch={Switch} />
                 <div className="card"><PowerPriceRow Switch={Switch} /></div>
+                <ModelOptsCard prefs={prefs} open={!!q} Switch={Switch} />
+                <HardwareCard Switch={Switch} open={!!q} />
+                <EnginesFold open={!!q} onPrivacy={goInternet} />
               </section>
             )}
 
@@ -328,6 +357,22 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
               <section className="settings-section" id="settings-images">
                 <h3>Images <span className="beta-tag">Beta</span></h3>
                 <ImagesSettings Switch={Switch} />
+              </section>
+            )}
+
+            {shown('skills') && (
+              <section className="settings-section" id="settings-skills">
+                <h3>Skills</h3>
+                <div className="card">
+                  <Row title="Skills and tools" sub="Add, check and turn on skills and tool servers on the Skills page. The model uses a skill only when your message fits it, or when you type its /command.">
+                    <button className="btn" onClick={() => { onClose(); onOpenSkills?.(); }}>Open the Skills page</button>
+                  </Row>
+                  <Row title="Tools you allowed" sub="Every &quot;Always allow&quot; you gave a tool, with its chat. Take one or all back in Privacy.">
+                    <button className="btn" onClick={() => { go('privacy'); setLocalFocus({ sel: '#setting-allowed-tools', n: Date.now() }); }}>Show</button>
+                  </Row>
+                </div>
+                <CodeRunnerCard Switch={Switch} />
+                <ScannerCard Switch={Switch} />
               </section>
             )}
 
@@ -341,15 +386,20 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
             {shown('privacy') && (
               <section className="settings-section" id="settings-privacy">
                 <h3>Privacy</h3>
-                <PrivacyCard />
+                <PrivacyCard afterFirewall={(
+                  <div id="setting-internet">
+                    <Row title="Internet access" sub={net.on
+                      ? 'On. LMZH may connect to the internet. Turn it off to block every connection outside this PC again.'
+                      : 'Off. LMZH blocks every connection outside this PC, and tool servers don\'t run (unless you chose "Run while offline" for one). Turning it on asks you to confirm first.'}>
+                      <button className={`toggle internet-toggle ${net.on ? 'on' : ''}`} role="switch" aria-checked={net.on}
+                        aria-label="Internet access" disabled={net.asking} onClick={() => net.change(!net.on)}><span /></button>
+                    </Row>
+                  </div>
+                )} />
                 <FilesReadingCard />
+                <AllowedToolsCard />
+                <ClearDataCard onChatsChanged={onChatsChanged} onPrefsChanged={() => prefs.set({})} />
                 <div className="card">
-                  <Row title="Internet access" sub={net.on
-                    ? 'On. LMZH may connect to the internet. Turn it off to block every connection outside this PC again.'
-                    : 'Off. LMZH blocks every connection outside this PC, and tool servers don\'t run (unless you chose "Run while offline" for one). Turning it on asks you to confirm first.'}>
-                    <button className={`toggle internet-toggle ${net.on ? 'on' : ''}`} role="switch" aria-checked={net.on}
-                      aria-label="Internet access" disabled={net.asking} onClick={() => net.change(!net.on)}><span /></button>
-                  </Row>
                   <Row title="Export your data" sub={exported || 'All chats, projects, presets and settings in one file you keep.'}>
                     <button className="btn" disabled={exporting} onClick={doExport}>Export</button>
                   </Row>
@@ -367,6 +417,7 @@ export function SettingsScreen({ prefs, onShortcuts, onClose, start, onReport, f
                   <Row title="Commands" sub="Type /help in a chat to see every command." />
                   <Row title="About" sub={`LM Manager LMZH, version ${version}. Runs AI models on this PC, offline unless you turn on Internet access. MIT license; the programs it includes keep their own licenses (THIRD_PARTY_NOTICES.txt next to the app).`} />
                 </div>
+                <HelpCard onPrivacy={goInternet} />
               </section>
             )}
           </div>

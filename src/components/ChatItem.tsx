@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatSummary } from '../lmzh';
+import { usePrefsValue } from '../prefs';
+
+/** "1.2k" for the chat list's token count. */
+export function tokensShort(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(n / 1000)}k`;
+}
 
 type Props = {
   chat: ChatSummary;
@@ -17,6 +25,7 @@ export function ChatItem({ chat, active, onOpen, onRename, onStar, onDelete }: P
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(chat.title);
   const box = useRef<HTMLDivElement>(null);
+  const { dblRename, listTokens } = usePrefsValue().behave; // Settings › General › Chat options
 
   useEffect(() => setTitle(chat.title), [chat.title]);
   useEffect(() => {
@@ -42,7 +51,11 @@ export function ChatItem({ chat, active, onOpen, onRename, onStar, onDelete }: P
           onBlur={() => finish(true)}
           onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); }} />
       ) : (
-        <button className="chat-title" onClick={onOpen} title={chat.title}>{chat.title}</button>
+        <button className="chat-title" onClick={onOpen} title={chat.title}
+          onDoubleClick={() => { if (dblRename) { done.current = false; setEditing(true); } }}>
+          {chat.title}
+          {listTokens && chat.tokens ? <span className="chat-tokens" aria-label={`about ${chat.tokens} tokens`}>{tokensShort(chat.tokens)}</span> : null}
+        </button>
       )}
       {!editing && <button className="more" onClick={(e) => { setUp(e.currentTarget.getBoundingClientRect().bottom > window.innerHeight - 140); setMenu((m) => !m); }} title="More" aria-label={`More for ${chat.title}`} aria-expanded={menu}>⋯</button>}
       {menu && (

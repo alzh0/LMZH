@@ -4,7 +4,7 @@
 import { ConfirmButton } from './ConfirmButton';
 import { useEffect, useState, type ReactElement } from 'react';
 import { useInternet } from '../useInternet';
-import type { McpStatus, SkillsStatus } from '../lmzh';
+import type { McpJsonCheck, McpStatus, SkillsStatus } from '../lmzh';
 
 type SwitchT = (p: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) => ReactElement;
 
@@ -170,12 +170,59 @@ function downloadsItself(command: string, args: string): boolean {
 }
 const DOWNLOAD_NOTE = 'This tool needs to download its parts once. Turn on Internet access to install it; after that it can run offline if you choose "Run while offline".';
 
+/**
+ * "Edit as JSON": every tool server in the .mcp.json format. The text is checked as it is typed; Save
+ * changes only what differs, and each new or changed server is scanned and asked about like Add.
+ */
+function McpJsonEditor({ onDone }: { onDone: (st: McpStatus | null) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [check, setCheck] = useState<McpJsonCheck | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [result, setResult] = useState('');
+  useEffect(() => { window.lmzh.mcp.json().then(setText); }, []);
+  useEffect(() => {
+    if (text === null) return;
+    const t = setTimeout(() => { window.lmzh.mcp.checkJson(text).then(setCheck).catch(() => {}); }, 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  if (text === null) return null;
+  const save = async () => {
+    if (saving || !check?.ok) return;
+    setSaving(true);
+    setResult('');
+    try {
+      const r = await window.lmzh.mcp.saveJson(text);
+      if (r.errors?.length) { setCheck({ ok: false, errors: r.errors, servers: [] }); return; }
+      const s = r.summary;
+      const parts = s ? [s.added.length && `added ${s.added.join(', ')}`, s.changed.length && `checked again ${s.changed.join(', ')}`,
+        s.removed.length && `removed ${s.removed.join(', ')}`].filter(Boolean) : [];
+      if (s?.notAdded.length) { setResult(`Not saved: ${s.notAdded.join('; ')}.${parts.length ? ` Also ${parts.join('; ')}.` : ''}`); window.lmzh.mcp.json().then(setText); return; }
+      onDone(r);
+    } catch (e) { setResult(cleanErr(e)); } finally { setSaving(false); }
+  };
+  return (
+    <div className="mcp-json">
+      <div className="row-sub">The same format as a .mcp.json file. Only programs on this PC: "command", "args" and "disabled". Each new or changed tool server is checked by the scanner and asked about, as with Add.</div>
+      <textarea className="mono" spellCheck={false} aria-label="Tool servers as JSON" value={text} onChange={(e) => setText(e.target.value)} />
+      {check && (check.ok
+        ? <div className="check-ok">{check.servers.length === 1 ? '1 tool server.' : `${check.servers.length} tool servers.`} Looks right.</div>
+        : <ul className="check-errors">{check.errors.slice(0, 6).map((x) => <li key={x}>{x}</li>)}</ul>)}
+      {result && <div className="note error">{result}</div>}
+      <div className="row-actions">
+        <button className="btn primary" disabled={saving || !check?.ok} onClick={save}>{saving ? 'Checking…' : 'Save'}</button>
+        <button className="btn" disabled={saving} onClick={() => onDone(null)}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 export function ToolsCard({ Switch }: { Switch: SwitchT }) {
   const [st, setSt] = useState<McpStatus | null>(null);
   const [form, setForm] = useState({ name: '', command: '', args: '' });
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState('');
   const [adding2, setAdding2] = useState(false); // an add (with its scan) is running
+  const [editing, setEditing] = useState(false); // "Edit as JSON" is open
   const net = useInternet();
   // Whether LMZH's firewall rules are in place, so the rows only say "blocked" when it is true.
   const [blocked, setBlocked] = useState(false);
@@ -262,7 +309,14 @@ export function ToolsCard({ Switch }: { Switch: SwitchT }) {
               </div>
               {err && <div className="note error">{err}</div>}
             </div>
-          ) : <div className="row-actions"><button className="btn" onClick={() => setAdding(true)}>Add a tool server…</button></div>}
+          ) : editing ? (
+            <McpJsonEditor onDone={(next) => { if (next) setSt(next); setEditing(false); }} />
+          ) : (
+            <div className="row-actions">
+              <button className="btn" onClick={() => setAdding(true)}>Add a tool server…</button>
+              <button className="btn" onClick={() => setEditing(true)}>Edit as JSON</button>
+            </div>
+          )}
           <div className="row-sub tools-warning">
             Only add tool servers you trust. A tool server is its own program: the scanner checks how it starts and the tools it
             offers, not the program's own code. While Internet access is off, tool servers don't run,

@@ -1,4 +1,5 @@
-// Finds GGUF models in the user's model folders (read only: never moves, renames or deletes).
+// Finds GGUF models in the user's model folders (read only: never moves, renames or deletes; Delete in
+// a model's menu is electron/modelLib.cjs, and only on the user's confirmed click).
 const fs = require('node:fs');
 const path = require('node:path');
 const { readGguf, modelInfo } = require('./gguf.cjs');
@@ -31,6 +32,18 @@ function splitTotal(first) {
   return total;
 }
 
+/** Every part of a split model that is on the PC, from its first part. */
+function splitParts(first) {
+  const m = path.basename(first).match(SPLIT);
+  if (!m) return [first];
+  const out = [];
+  for (let i = 1; i <= Number(m[2]); i++) {
+    const part = first.replace(SPLIT, `-${String(i).padStart(5, '0')}-of-${m[2]}.gguf`);
+    if (fs.existsSync(part)) out.push(part);
+  }
+  return out;
+}
+
 function quantOf(fileName) {
   fileName = fileName.replace(SPLIT, '.gguf'); // "Q4_K_M-00001-of-00003.gguf" is a Q4_K_M model
   // IQ4_XS, and the ternary TQ1_0 / PQ2_0 / PTQ1_0 when the letters start a word.
@@ -41,11 +54,11 @@ function quantOf(fileName) {
 function details(file) {
   const st = fs.statSync(file);
   const hit = cache.get(file);
-  if (hit && hit.mtimeMs === st.mtimeMs) return { size: st.size, info: hit.info };
+  if (hit && hit.mtimeMs === st.mtimeMs) return { size: st.size, info: hit.info, changed: st.mtimeMs };
   let info = null;
   try { const g = readGguf(file); info = modelInfo(g.values, g.tensorTypes); } catch { /* unreadable: listed without details */ }
   cache.set(file, { mtimeMs: st.mtimeMs, info });
-  return { size: st.size, info };
+  return { size: st.size, info, changed: st.mtimeMs };
 }
 
 /**
@@ -88,7 +101,9 @@ function list(settings) {
       if (seen.has(key)) continue;
       seen.add(key);
       models.push({
-        file, folder, size, quant: quantOf(base),
+        file, folder, size, quant: quantOf(base), changed: d.changed,
+        // Every file of a split model (the first part is `file`), for Delete.
+        parts: part ? splitParts(file) : [file],
         name: info?.name || base.replace(SPLIT, '').replace(/\.gguf$/i, ''),
         info,
         vision: visionFor(file),
@@ -99,4 +114,4 @@ function list(settings) {
   return models.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-module.exports = { list, visionFor };
+module.exports = { list, visionFor, splitParts };

@@ -1,12 +1,13 @@
-import { Fragment, useState, type ReactNode } from 'react';
-import { IconBug, IconChevron, IconCompose, IconGear, IconPanel, IconSearch, LogoMark } from './Icons';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { IconChevron, IconCompose, IconDots, IconGear, IconPanel, IconSearch, LogoMark } from './Icons';
 import { ChatItem } from './ChatItem';
 import type { ChatListApi } from '../chat/useChatList';
 import type { ChatSummary, SidebarLayout, SidebarTab } from '../lmzh';
 import { TAB_INFO } from './SidebarCard';
 import { useInternet } from '../useInternet';
 import { NetInfo } from './NetInfo';
-import { HelperAsk } from './HelperAsk';
+import { usePrefsValue } from '../prefs';
+import { SideMeter } from './SideMeter';
 
 export type Screen = 'chat' | 'images' | 'projects' | 'models' | 'discover' | 'skills' | 'colibri' | 'server';
 
@@ -30,18 +31,20 @@ type Props = {
   layout: SidebarLayout;
   /** Opens Settings at the sidebar's own setting (a right-click on a place). */
   onCustomize: () => void;
-  /** Opens Report a problem. */
-  onReport: () => void;
 };
 
+/** Ctrl+K: the sidebar opens its More item first when Search is under it, then the search box takes the focus. */
+export const OPEN_SEARCH = 'lmzh-open-search';
+
 /**
- * The sidebar: New chat, Search and the places at the top, then Starred
- * and Recents; the whole middle scrolls as one, so a short window still shows the chats. You (and
- * Settings) sit at the bottom.
+ * The sidebar: New chat (always first) and the places at the top, with the places switched off under a
+ * "More" item at their end; then Starred and Recents. The whole middle scrolls as one, so a short window
+ * still shows the chats. You (and Settings) sit at the bottom.
  */
 export function Sidebar(p: Props) {
   const { screen, onScreen, collapsed, onToggle, onNewChat, list } = p;
   const net = useInternet();
+  const sidebarMeter = usePrefsValue().dev?.sidebarMeter === true;
   const nav = (s: Screen, label: string, icon: ReactNode, beta = false) => (
     <button className={`side-item ${screen === s && !p.settingsOpen ? 'active' : ''}`} onClick={() => onScreen(s)} title={beta ? `${label} (beta)` : label}>
       {icon}<span className="label">{label}</span>{beta && !collapsed && <span className="beta-tag">Beta</span>}
@@ -49,9 +52,6 @@ export function Sidebar(p: Props) {
   );
   // One place of the sidebar's top part, in the order chosen in Settings › Appearance › Sidebar.
   const place = (t: SidebarTab) => {
-    if (t === 'newchat') {
-      return <button className="side-item new-chat" onClick={onNewChat} title="New chat"><IconCompose /><span className="label">New chat</span></button>;
-    }
     if (t === 'search') {
       return collapsed
         ? <button className="side-item" onClick={p.onSearch} title="Search chats (Ctrl+K)"><IconSearch /></button>
@@ -72,6 +72,20 @@ export function Sidebar(p: Props) {
       onStar={() => list.star(c.id, !c.starred)}
       onDelete={() => { list.remove(c); p.onDeleted(c.id); }} />
   );
+  const shown = p.layout.order.filter((t) => !p.layout.hidden.includes(t));
+  const more = p.layout.order.filter((t) => p.layout.hidden.includes(t));
+  // More opens by itself while one of its places is open, or a search is typed in its search box.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreActive = more.some((t) => t === screen && !p.settingsOpen) || (more.includes('search') && list.query.trim().length > 0);
+  const moreShown = moreOpen || moreActive;
+  useEffect(() => {
+    const open = () => {
+      if (more.includes('search')) setMoreOpen(true);
+      requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.sidebar .search input')?.focus());
+    };
+    window.addEventListener(OPEN_SEARCH, open);
+    return () => window.removeEventListener(OPEN_SEARCH, open);
+  }, [more]);
   const searching = list.query.trim().length > 0;
   const none = list.starred.length + list.recents.length === 0;
   const who = p.name.trim();
@@ -96,7 +110,15 @@ export function Sidebar(p: Props) {
           if ((e.target as HTMLElement).closest('input')) return; // the search box keeps its own menu (paste)
           e.preventDefault(); p.onCustomize();
         }}>
-          {p.layout.order.filter((t) => !p.layout.hidden.includes(t)).map((t) => <Fragment key={t}>{place(t)}</Fragment>)}
+          <button className="side-item new-chat" onClick={onNewChat} title="New chat"><IconCompose /><span className="label">New chat</span></button>
+          {shown.map((t) => <Fragment key={t}>{place(t)}</Fragment>)}
+          {more.length > 0 && (
+            <button className={`side-item side-more ${moreShown ? 'open' : ''}`} aria-expanded={moreShown} title={moreShown ? 'Show less' : 'More'}
+              onClick={() => setMoreOpen(!moreShown)}>
+              <IconDots /><span className="label">More</span>
+            </button>
+          )}
+          {more.length > 0 && moreShown && <div className="side-more-list">{more.map((t) => <Fragment key={t}>{place(t)}</Fragment>)}</div>}
         </div>
 
         {!collapsed && (
@@ -110,8 +132,9 @@ export function Sidebar(p: Props) {
         )}
       </div>
 
+      {!collapsed && sidebarMeter && <SideMeter />}
       <div className={`side-foot ${p.settingsOpen ? 'active' : ''}`}>
-        <button className={`side-item profile ${p.settingsOpen ? 'active' : ''}`} onClick={p.onSettings} title="Settings">
+        <button className={`side-item profile ${p.settingsOpen ? 'active' : ''}`} onClick={p.onSettings} title={who ? `${who}: Settings` : 'Settings'}>
           <span className="avatar" aria-hidden="true">{(Array.from(who)[0] || 'Y').toUpperCase()}</span>
           <span className="profile-name">{who || 'You'}</span>
           {net.on
@@ -119,8 +142,6 @@ export function Sidebar(p: Props) {
             : <span className="offline-badge">Offline</span>}
         </button>
         {!collapsed && <NetInfo on={net.on} onOpen={p.onPrivacy} />}
-        {!collapsed && <HelperAsk />}
-        {!collapsed && <button className="icon-btn report-btn" onClick={p.onReport} aria-label="Report a problem" data-tip="Report a problem"><IconBug /></button>}
         {!collapsed && <button className="icon-btn gear-btn" onClick={p.onSettings} aria-label="Settings" data-tip="Settings"><IconGear /></button>}
       </div>
 

@@ -22,7 +22,14 @@ type Start = { id?: string; data?: string; src: string; width: number; height: n
 const DEFAULT_FORM: Form = { kit: '', size: 'square', width: 1024, height: 1024, steps: 8, cfg: 1, seed: -1, lockSeed: false, count: 1, negative: '', strength: 0.6, styles: {} };
 
 function loadForm(): Form {
-  try { return { ...DEFAULT_FORM, ...JSON.parse(localStorage.getItem(FORM_KEY) || '{}') }; } catch { return DEFAULT_FORM; }
+  try {
+    const saved = JSON.parse(localStorage.getItem(FORM_KEY) || '{}');
+    if (saved && typeof saved.negative === 'string') { // saved by an older LMZH: the words are dropped
+      delete saved.negative;
+      localStorage.setItem(FORM_KEY, JSON.stringify(saved));
+    }
+    return { ...DEFAULT_FORM, ...saved, negative: '' };
+  } catch { return DEFAULT_FORM; }
 }
 
 /** "Today", "Yesterday" or the date, for a picture's day heading. */
@@ -146,7 +153,9 @@ export function ImagesScreen({ onPrivacy, onDiscover }: { onPrivacy: () => void;
 
   const setForm = (patch: Partial<Form>) => setFormRaw((f) => {
     const next = { ...f, ...patch };
-    try { localStorage.setItem(FORM_KEY, JSON.stringify(next)); } catch { /* full */ }
+    // The settings are remembered between visits; the words typed (the negative prompt) are not.
+    const { negative: _words, ...kept } = next;
+    try { localStorage.setItem(FORM_KEY, JSON.stringify(kept)); } catch { /* full */ }
     return next;
   });
 

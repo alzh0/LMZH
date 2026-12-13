@@ -29,3 +29,7 @@ build-info.json
 *.key
 .env
 .env.*
+/shots/
+
+# Test files kept on this PC only (models, recordings)
+/test-models/

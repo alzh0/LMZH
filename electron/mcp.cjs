@@ -106,7 +106,7 @@ async function scanServer(win, srv, toolList, what) {
 }
 
 /** Adds a server: a name, the program to start and its arguments (for example npx and a package). */
-async function add({ name, command, args }, win = null) {
+async function add({ name, command, args, enabled }, win = null) {
   const n = String(name || '').trim().slice(0, 40);
   let c = String(command || '').trim();
   if (/^"[^"]*"$/.test(c)) c = c.slice(1, -1).trim(); // typed with quotes around it
@@ -115,16 +115,48 @@ async function add({ name, command, args }, win = null) {
   if (runtimes.argsInProgram(c)) throw new Error('Put only the program (for example npx) in the Program box, and the rest in Arguments.');
   const key = (x) => x.replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 20).toLowerCase();
   if (prefs().servers.some((s) => key(s.name) === key(n))) throw new Error(`A tool server named like "${n}" is already added. Give this one another name.`);
-  const srv = { id: crypto.randomUUID(), name: n, command: c, args: Array.isArray(args) ? args.map(String) : splitArgs(args), enabled: true };
+  const srv = { id: crypto.randomUUID(), name: n, command: c, args: Array.isArray(args) ? args.map(String) : splitArgs(args), enabled: enabled !== false };
   // NVIDIA skill scanner checks how it starts before it ever runs, then the tools it offers.
   if (!(await scanServer(win, srv, null, `the tool server "${n}"`))) return { ...status(), cancelled: true };
   if (prefs().servers.some((s) => key(s.name) === key(n))) throw new Error(`A tool server named like "${n}" is already added. Give this one another name.`);
   save({ servers: [...prefs().servers, srv] });
-  if (prefs().on && !offlineBlocked(srv)) {
+  if (prefs().on && srv.enabled && !offlineBlocked(srv)) {
     await start(srv); // its tools are scanned as it starts (listTools)
     if (running.get(srv.id)?.rejected) return remove(srv.id);
   }
   return status();
+}
+
+/** The tool servers as .mcp.json text ("Edit as JSON"). */
+function toJson() { return require('./mcpJson.cjs').format(prefs().servers); }
+
+/**
+ * Saves the tool servers from .mcp.json text: removed ones are removed, new ones are added (scanned and
+ * asked about like Add), changed ones (another program or arguments) are removed and added again, so
+ * they are scanned again; only the on/off of an unchanged one is simply switched.
+ * Returns the status with a `summary` (or `errors` when the text is not right; then nothing changes).
+ */
+async function fromJson(text, win = null) {
+  const r = require('./mcpJson.cjs').check(text);
+  if (!r.ok) return { ...status(), errors: r.errors };
+  const wanted = new Map(r.servers.map((s) => [s.name, s]));
+  const summary = { added: [], removed: [], changed: [], notAdded: [] };
+  for (const s of prefs().servers) {
+    const w = wanted.get(s.name);
+    if (!w) { remove(s.id); summary.removed.push(s.name); continue; }
+    if (s.command !== w.command || JSON.stringify(s.args) !== JSON.stringify(w.args)) { remove(s.id); summary.changed.push(s.name); continue; }
+    if ((s.enabled !== false) !== w.enabled) await set({ id: s.id, enabled: w.enabled }, win);
+  }
+  for (const w of r.servers) {
+    if (prefs().servers.some((s) => s.name === w.name)) continue;
+    try {
+      const res = await add(w, win);
+      if (res.cancelled) summary.notAdded.push(`${w.name}: you chose Cancel after the scan`);
+      else if (!prefs().servers.some((s) => s.name === w.name)) summary.notAdded.push(`${w.name}: its tools were not accepted`);
+      else if (!summary.changed.includes(w.name)) summary.added.push(w.name);
+    } catch (e) { summary.notAdded.push(`${w.name}: ${e.message}`); }
+  }
+  return { ...status(), summary };
 }
 
 function remove(id) {
@@ -432,7 +464,7 @@ function forget(chatId) {
 }
 
 module.exports = {
-  status, add, remove, set, startAll, stopAll, restartRunning, tools, call, cancelCalls, alwaysAllowed, forget, splitArgs, launch,
+  status, add, remove, set, toJson, fromJson, startAll, stopAll, restartRunning, tools, call, cancelCalls, alwaysAllowed, forget, splitArgs, launch,
   setAnswerForTest: (fn) => { if (process.env.LMZH_SELFTEST) answerForTest = fn; },
   onChange: (fn) => { emit = fn; },
 };

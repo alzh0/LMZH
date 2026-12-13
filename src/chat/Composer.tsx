@@ -1,9 +1,12 @@
+import { MicButton } from './MicButton';
+import { ToolsPill } from './ToolsPill';
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { IconArrowUp, IconStop } from '../components/Icons';
 import { Select } from '../components/Select';
 import type { Attachment, ChatStyle } from '../lmzh';
 import { attachmentSize, isLongPaste, pastedAttachment, readDropped } from './attachments';
 import { COMMANDS as BUILT_IN, isCommand } from './commands';
+import { usePrefsValue } from '../prefs';
 
 type Props = {
   ready: boolean; busy: boolean; hint: string; hintError?: boolean; onSend: (t: string, a: Attachment[]) => void; onStop: () => void;
@@ -20,7 +23,11 @@ const COMMANDS: Slash[] = BUILT_IN.map((c) => ({ name: c.name, about: c.about, k
 
 export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinking, onThinking, styles, style, onStyle, attachments, onAttachments, notice, placeholder = 'Message LMZH…', onCommand }: Props) {
   const [text, setText] = useState('');
+  const [micNote, setMicNote] = useState(''); // a speech-to-text problem, shown where the hint is
   const box = useRef<HTMLTextAreaElement>(null);
+  const { behave, modelOpts } = usePrefsValue();
+  // Settings › General › Chat options: Enter sends (Shift+Enter for a new line), or the other way round.
+  const shiftSends = behave.sendKey === 'shift-enter';
 
   // The "/" menu: shown while the message is just a "/word". Lists the skills in use and LMZH's commands.
   const [skills, setSkills] = useState<Slash[] | null>(null);
@@ -99,7 +106,7 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
       if (e.key === 'Tab') { e.preventDefault(); setText(`/${menu[at].name} `); setPick(0); return; }
       if (e.key === 'Escape') { e.preventDefault(); setClosed(true); return; }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.shiftKey === shiftSends) { e.preventDefault(); send(); }
   };
 
   // A long paste becomes an attachment card.
@@ -108,7 +115,7 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
     const pics = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'));
     if (pics.length) {
       e.preventDefault();
-      readDropped(pics).then(({ added }) => onAttachments((old) => [...old, ...added]));
+      readDropped(pics, modelOpts.pictureMax).then(({ added }) => onAttachments((old) => [...old, ...added]));
       return;
     }
     const pasted = e.clipboardData.getData('text/plain');
@@ -162,11 +169,14 @@ export function Composer({ ready, busy, hint, hintError, onSend, onStop, thinkin
           <Select className="tool-pill style-select" value={style} onChange={onStyle} label="Writing style for every chat" up
             options={styles.map((st) => ({ value: st.id, label: st.name }))}
             display={style === 'normal' ? 'Style: Normal' : undefined} />
+          <ToolsPill />
         </div>
-        <span className={`hint ${hintError ? 'error' : ''}`} role={hintError ? 'alert' : undefined} title={hint}>{hint}</span>
+        <span className={`hint ${hintError || micNote ? 'error' : ''}`} role={hintError || micNote ? 'alert' : undefined} title={micNote || hint}>{micNote || hint}</span>
+        <MicButton onText={(t) => { setText((x) => (x.trim() ? `${x.replace(/\s+$/, '')} ${t}` : t)); setMicNote(''); setTimeout(grow, 0); box.current?.focus(); }}
+          onError={(m) => { setMicNote(m); setTimeout(() => setMicNote(''), 6000); }} />
         {busy
           ? <button className="send stop" onClick={onStop} title="Stop" aria-label="Stop"><IconStop /></button>
-          : <button className="send" onClick={send} disabled={!(ready || /^\/[\w-]+/.test(text.trim())) || (!text.trim() && !attachments.length)} title="Send (Enter)" aria-label="Send"><IconArrowUp /></button>}
+          : <button className="send" onClick={send} disabled={!(ready || /^\/[\w-]+/.test(text.trim())) || (!text.trim() && !attachments.length)} title={shiftSends ? 'Send (Shift+Enter)' : 'Send (Enter)'} aria-label="Send"><IconArrowUp /></button>}
       </div>
     </div>
   );

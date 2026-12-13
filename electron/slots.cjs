@@ -12,7 +12,7 @@ let count = 0;
 
 const view = (inst) => {
   const s = inst.status();
-  return { file: s.file, name: s.model, status: s.status, error: s.error, phase: s.phase, plan: s.plan, context: s.context, vision: !!s.vision };
+  return { file: s.file, name: s.model, status: s.status, error: s.error, phase: s.phase, plan: s.plan, context: s.context, vision: !!s.vision, embedding: !!s.embedding };
 };
 function emit() { const v = list(); for (const fn of listeners) fn(v); }
 

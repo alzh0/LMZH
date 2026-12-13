@@ -60,6 +60,7 @@ async function facts() {
     modelFile: e.file ? path.basename(e.file) : '',
     settings: `Internet ${settings.internetAccess() ? 'on' : 'off'}, spilling to RAM ${s.spill === true ? 'on' : 'off'}, file access ${s.filesReading?.on ? 'on' : 'off'}`,
     errors: recentErrors(),
+    hardware: await require('./hwinfo.cjs').text().then(redact).catch(() => ''),
   };
 }
 
@@ -75,6 +76,7 @@ async function compose(opts) {
     `- LMZH: ${f.version}`, `- System: ${f.system}`, `- Processor: ${f.processor}`, `- Memory: ${f.memory}`,
     `- Graphics: ${f.graphics.length ? f.graphics.join('; ') : 'none found'}`, `- Engine: ${f.engine}`,
     `- Model: ${f.model}${opts.withNames && f.modelFile ? `, file ${f.modelFile}` : ''}`, `- Settings: ${f.settings}`, '');
+  if (f.hardware) lines.push('## Hardware (filled in by LMZH)', ...f.hardware.split(/\r?\n/).map((l) => `- ${l}`), '');
   lines.push('## Recent engine errors', ...(f.errors.length ? f.errors.map((l) => `    ${l}`) : ['None.']), '');
   if (opts.withChat && opts.chatId) {
     const chat = require('./chats.cjs').get(String(opts.chatId));

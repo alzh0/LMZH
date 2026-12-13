@@ -27,8 +27,8 @@ const DEFAULTS = {
   chatDefaults: null, // settings for new chats (system prompt, sampling)
 };
 const WRITABLE = new Set(['modelFolders', 'models', 'lastModel', 'chatDefaults', 'presets', 'server',
-  'profile', 'styles', 'style', 'chatFont', 'thinking', 'typoHelp', 'sidebar',
-  'quickEntry', 'closeToTray', 'zoom', 'colibriFolder', 'speeds', 'autoSwitch', 'power', 'helper', 'welcomed', 'filesReading', 'skills', 'mcp', 'scanner', 'engine', 'spill', 'autoUnload', 'hub', 'images']);
+  'profile', 'styles', 'style', 'chatFont', 'thinking', 'typoHelp', 'spellCheck', 'sidebar', 'look', 'behave', 'modelOpts', 'modelLib', 'modelChatDefaults',
+  'quickEntry', 'closeToTray', 'zoom', 'colibriFolder', 'speeds', 'autoSwitch', 'power', 'helper', 'welcomed', 'filesReading', 'skills', 'mcp', 'scanner', 'engine', 'spill', 'autoUnload', 'hub', 'images', 'hw', 'engineCfg', 'dev', 'codeRunner', 'docSearch', 'speech', 'appUpdates']);
 
 function file() { return path.join(app.getPath('userData'), 'settings.json'); }
 
@@ -104,4 +104,22 @@ function setInternetAccess(on) {
   return raw.internetAccess;
 }
 
-module.exports = { get, update, internetAccess, setInternetAccess };
+/**
+ * Wipes the old copies of the settings (settings.json.bak and any settings.json.broken-*): after "Clear
+ * all memories" or "Delete all chats" they would still hold the forgotten name, preferences and per-chat
+ * answers. The next change makes a fresh backup of the settings as they are then.
+ */
+function forgetBackup() {
+  const { wipeFile } = require('./wipe.cjs');
+  const base = path.basename(file());
+  let names = [];
+  try { names = fs.readdirSync(path.dirname(file()), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name); } catch { return 0; }
+  let n = 0;
+  for (const name of names) {
+    if (name !== `${base}.bak` && !/^settings\.json\.broken-\d{1,16}$/.test(name)) continue;
+    try { if (wipeFile(path.join(path.dirname(file()), name))) n++; } catch { /* held: wiped next time */ }
+  }
+  return n;
+}
+
+module.exports = { get, update, internetAccess, setInternetAccess, forgetBackup };

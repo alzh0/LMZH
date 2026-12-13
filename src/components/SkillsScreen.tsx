@@ -1,5 +1,6 @@
 // The Skills page (sidebar): NVIDIA skill scanner, skills, and tools from MCP servers.
 import { ScannerCard, SkillsCard, ToolsCard } from './SkillsToolsCard';
+import { CodeRunnerCard } from './CodeRunnerCard';
 import { Switch } from './SettingsScreen';
 import { HubCard } from './HubCard';
 
@@ -15,6 +16,7 @@ export function SkillsScreen({ onPrivacy }: { onPrivacy?: () => void }) {
       <ScannerCard Switch={Switch} />
       <SkillsCard Switch={Switch} />
       <ToolsCard Switch={Switch} />
+      <CodeRunnerCard Switch={Switch} />
       <HubCard Switch={Switch} onPrivacy={onPrivacy} />
     </div>
   );

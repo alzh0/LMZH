@@ -49,9 +49,10 @@ if (process.platform === 'win32') app.setAppUserModelId('local.lmzh.app');
 if (!firstInstance && !FIREWALL_ARG) app.quit();
 app.on('second-instance', () => desktop.show());
 
-// Linux: spell checking with the English dictionary that ships with LMZH. Chromium looks in
-// <data>/Dictionaries before it would download one, so it finds this copy and never goes online.
-// (Windows uses its own spell checker; LMZH keeps spell checking off there.)
+// Spell checking in text boxes (Settings › General › Check spelling, on by default). Windows and macOS use the
+// system's own spell checker, which needs no download. Linux uses the English dictionary that ships with LMZH:
+// Chromium looks in <data>/Dictionaries before it would download one, so it finds this copy. On every system the
+// dictionary download address points at this PC (nothing listens there), so a dictionary is never fetched.
 const LINUX_SPELL = process.platform === 'linux';
 const DICTIONARY = 'en-US-10-2.bdic';
 const fsSync = require('node:fs');
@@ -72,6 +73,11 @@ app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-component-update');
 app.commandLine.appendSwitch('no-pings');
 app.commandLine.appendSwitch('dns-prefetch-disable');
+// Started with Internet access off: no proxy search at all. Windows' "automatically detect settings" made
+// Chromium look up the name "wpad" on the local network at start, before the session's own proxy setting
+// (lockDown) applies. With this, nothing is looked up. A proxy set in Windows is used from the next start
+// after Internet access is turned on.
+if (!settings.internetAccess()) app.commandLine.appendSwitch('no-proxy-server');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -108,37 +114,61 @@ function lockDown(ses) {
     privacy.record(details.url, ok); // only counts what the guard decided, for the privacy panel
     callback({ cancel: !ok });
   });
-  ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
-  // On Linux, Chromium would fetch a spelling dictionary from Google, outside the request guard
-  // above. Its address points at this PC (nothing listens there), and the English dictionary that
-  // ships with LMZH is already in place, so nothing is ever fetched.
-  if (LINUX_SPELL) {
-    ses.setSpellCheckerDictionaryDownloadURL('http://127.0.0.1:9/');
-    try { ses.setSpellCheckerLanguages(['en-US']); } catch { /* no dictionary: no spell checking */ }
-    ses.setSpellCheckerEnabled(true);
-  } else {
-    ses.setSpellCheckerEnabled(false);
-  }
+  // Every permission is refused, except the microphone for LMZH's own window for a few seconds after the user
+  // pressed its microphone button (speech to text, sound only; electron/speech.cjs).
+  ses.setPermissionRequestHandler((wc, perm, callback, details) => {
+    let ok = false;
+    try { ok = require('./speech.cjs').micAllowed(perm, details, wc); } catch { ok = false; }
+    callback(ok);
+  });
+  ses.setPermissionCheckHandler((_wc, perm, origin, details) => {
+    try { return require('./speech.cjs').micCheck(perm, origin, details); } catch { return false; }
+  });
+  // Chromium would fetch a missing spelling dictionary from Google, outside the request guard above (on
+  // Linux always; on Windows when the system has no checker for a language). Its address points at this
+  // PC (nothing listens there), so nothing is ever fetched.
+  ses.setSpellCheckerDictionaryDownloadURL('http://127.0.0.1:9/');
+  if (LINUX_SPELL) { try { ses.setSpellCheckerLanguages(['en-US']); } catch { /* no dictionary: no spell checking */ } }
+  ses.setSpellCheckerEnabled(require('./prefs.cjs').get().spellCheck);
 }
 
-function createWindow({ show = true } = {}) {
+/** A window on LMZH's own page, locked like the main one (sandboxed, no pop-ups, stays on app://). */
+function lockedWindow(opts, show) {
   const win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 720, minHeight: 500,
-    show, paintWhenInitiallyHidden: true,
+    ...opts, show, paintWhenInitiallyHidden: true,
     // The window's colour before the page paints: Windows' dark or light, so a dark start never flashes light.
-    title: 'LM Manager LMZH', backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1a1c' : '#f6f2ea',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1a1a1c' : '#f6f2ea',
     icon: require('./icon.cjs').appIcon(256), // logo B, the LZ ribbon (window and taskbar)
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
       devTools: !!process.env.LMZH_SELFTEST, // only the self-tests may look inside the page
-      webviewTag: false, spellcheck: LINUX_SPELL,
+      webviewTag: false, spellcheck: true, // on or off for the session as the setting says (lockDown, prefs:set)
       backgroundThrottling: show, // the hidden self-test window keeps drawing
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://')) e.preventDefault(); });
+  return win;
+}
+
+/** The engine log in a window of its own (Local server › Engine log › Pop out); one at a time. */
+function openLogWindow() {
+  const open = BrowserWindow.getAllWindows().find((w) => w.lmzhLog && !w.isDestroyed());
+  if (open) { if (!process.env.LMZH_SELFTEST) { open.show(); open.focus(); } return open; }
+  const win = lockedWindow({ width: 900, height: 620, minWidth: 480, minHeight: 300, title: 'LMZH engine log' }, !process.env.LMZH_SELFTEST);
+  win.lmzhLog = true;
+  win.setMenuBarVisibility(false);
+  desktop.attachZoom(win);
+  win.webContents.on('context-menu', (_e, p) => { if (p.selectionText && p.selectionText.trim()) Menu.buildFromTemplate([{ role: 'copy' }]).popup({ window: win }); });
+  win.loadURL('app://lmzh/index.html?view=engine-log');
+  return win;
+}
+
+function createWindow({ show = true } = {}) {
+  const win = lockedWindow({ width: 1280, height: 820, minWidth: 720, minHeight: 500, title: 'LM Manager LMZH' }, show);
+  // The engine log's own window goes with the main window.
+  win.on('closed', () => { for (const w of BrowserWindow.getAllWindows()) if (w.lmzhLog && !w.isDestroyed()) w.close(); });
   // Right-click: Cut, Copy, Paste and Select all in text fields (with spelling suggestions where the
   // spell checker is on), Copy on selected text, and nothing on the rest of the window.
   win.webContents.on('context-menu', (_e, p) => {
@@ -171,7 +201,8 @@ app.whenReady().then(async () => {
   serveAppFiles();
   // A problem while starting (a damaged setting, a folder that cannot be written) never leaves LMZH
   // running without a window: it is logged and the window opens anyway.
-  try { ipc.wire(); } catch (e) { console.error('Starting LMZH:', e); }
+  try { ipc.wire({ openLogWindow }); } catch (e) { console.error('Starting LMZH:', e); }
+  desktop.setMaker(() => createWindow());
   require('./engines.cjs').refresh().catch(() => {}); // which engine runs models on this hardware
   try { require('./engines.cjs').cleanLeftovers(); } catch { /* best effort */ }
   if (process.env.LMZH_SELFTEST) {
@@ -186,11 +217,15 @@ app.whenReady().then(async () => {
   desktop.start();
 });
 
-app.on('window-all-closed', () => app.quit());
+// "Keep the server running when the window is closed" (Local server, off by default): LMZH stays in the
+// tray, serving other programs, until the user opens it again or quits from the tray.
+app.on('window-all-closed', () => { if (!desktop.keepAlive()) app.quit(); });
 app.on('will-quit', () => {
   if (!firstInstance) return; // a second start that only showed the running LMZH
   const steps = [() => require('./discover.cjs').stopAll(), () => require('./engines.cjs').cleanLeftovers(), () => engine.stop(),
     () => require('./slots.cjs').unloadAll(), () => require('./colibri.cjs').stop(), () => require('./apiServer.cjs').stop(),
-    () => require('./helper.cjs').stop(), () => require('./mcp.cjs').stopAll(), () => require('./imageEngine.cjs').stopServer()];
+    () => require('./helper.cjs').stop(), () => require('./mcp.cjs').stopAll(), () => require('./imageEngine.cjs').stopServer(),
+    () => require('./docsearch.cjs').stop(), () => require('./speech.cjs').stop(),
+    () => require('./chats.cjs').emptyTrash()]; // a chat deleted in the last 10 seconds goes for good now
   for (const step of steps) { try { step(); } catch { /* the next step still runs */ } }
 });

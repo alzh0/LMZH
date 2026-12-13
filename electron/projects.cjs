@@ -72,9 +72,10 @@ function save(p) {
   return full;
 }
 
-/** Removes the project's own file only (its chats stay, as ordinary chats). */
+/** Removes the project's own file only, wiped (its chats stay, as ordinary chats). */
 function remove(id) {
-  try { fs.unlinkSync(fileFor(id)); } catch { /* already gone */ }
+  const f = fileFor(id); // checks the id
+  try { require('./wipe.cjs').wipeFile(f); } catch { try { fs.unlinkSync(f); } catch { /* already gone */ } }
   return true;
 }
 

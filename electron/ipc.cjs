@@ -1,5 +1,5 @@
 // What the window may ask the app for. Nothing here reaches the internet.
-const { BrowserWindow, clipboard, dialog, ipcMain } = require('electron');
+const { BrowserWindow, clipboard, dialog, ipcMain, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -34,6 +34,7 @@ const report = require('./report.cjs');
 const idle = require('./idle.cjs');
 const slots = require('./slots.cjs');
 const hub = require('./hub.cjs');
+const modelLib = require('./modelLib.cjs');
 
 const LOGS = require('./paths.cjs').logsDir();
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
@@ -49,6 +50,22 @@ const cardBytes = () => (gpu.totalMB() || 16 * 1024) * 1024 * 1024; // 16 GB unt
  * on the card gets the compact 8-bit memory (Gemma 3 27B: 47 -> 50 layers on the card,
  * 10.5 -> 12.0 tokens/s), and one much bigger than the card also 8k context.
  */
+/**
+ * The context for a model the user has not set one for (Settings › Models › Context for new models):
+ * LMZH's choice (16k, 8k for a model much bigger than the card), the model's own maximum, or a size.
+ */
+function defaultContext(huge, trained) {
+  const want = prefs.get().modelOpts.defaultContext;
+  if (want === 'max') return CONTEXTS.filter((c) => c <= trained).pop() || trained;
+  if (CONTEXTS.includes(want)) return want;
+  return huge ? 8192 : 16384;
+}
+
+/** What every load is given besides the model's own settings: the memory safety margin. */
+const loadExtras = () => ({ ramMarginMB: prefs.ramMarginMB(prefs.get().modelOpts),
+  // Settings › Models › Hardware and Engines: conversation memory on the card, and the engine's log level.
+  kvOffload: require('./hwinfo.cjs').get().kvOffload, logArgs: engines.logArgs() });
+
 function loadSettingsFor(m) {
   const maxLayers = (m.info?.layers || 98) + 1;
   const trained = m.info?.trainedContext || 4096;
@@ -59,7 +76,7 @@ function loadSettingsFor(m) {
     mode: saved.mode === 'manual' ? 'manual' : 'auto',
     gpuLayers: Math.min(Number.isInteger(saved.gpuLayers) ? saved.gpuLayers : maxLayers, maxLayers),
     cpuMoe: m.info?.experts > 0 && Number.isInteger(saved.cpuMoe) ? Math.min(saved.cpuMoe, maxLayers) : 0,
-    context: Math.min(CONTEXTS.includes(saved.context) ? saved.context : (huge ? 8192 : 16384), trained),
+    context: Math.min(CONTEXTS.includes(saved.context) ? saved.context : defaultContext(huge, trained), trained),
     kvCache: KV_TYPES.includes(saved.kvCache) ? saved.kvCache : (spills ? 'q8_0' : 'f16'),
     flashAttn: FA_MODES.includes(saved.flashAttn) ? saved.flashAttn : 'auto',
   };
@@ -84,7 +101,7 @@ function listModels() {
     // A saved draft model is kept only while it is still there and still fits the model.
     load.draft = files.includes(m.load?.draft) ? m.load.draft : '';
     const unsupported = gguf.unsupportedMessage(m.info?.unsupported);
-    return { ...m, load, drafts: files, draftInfo, tools: toolsRating(m), ...(unsupported ? { unsupported } : {}) };
+    return { ...m, load, drafts: files, draftInfo, tools: toolsRating(m), hf: modelLib.hfLink(m.info?.repo), ...(unsupported ? { unsupported } : {}) };
   });
 }
 
@@ -182,10 +199,17 @@ function recordSpeed(file, tps) {
   return true;
 }
 
+/** What the engine is given to load model `m` (one of listModels()). */
+function engineArgs(m) {
+  return { name: m.name, file: m.file, ...m.load, draftType: draftType(m), unsupported: m.unsupported || '', layers: m.info?.layers || 0,
+    spill: spillOn(), mmproj: m.vision || '', embedding: !!m.info?.embedding, ...loadExtras() };
+}
+
 async function loadModel(file, force = false) {
   const m = listModels().find((x) => x.file === file);
   if (!m) throw new Error('That model is no longer in your model folders.');
   settings.update({ lastModel: file });
+  require('./serverModels.cjs').userTook(file); // the user's own choice now: the server never unloads it for being idle
   // Already loaded alongside: it becomes the main model at once.
   if (slots.has(file)) {
     const st = slots.swap(file);
@@ -193,7 +217,7 @@ async function loadModel(file, force = false) {
     await slots.unload(file); // still loading or stopped: never a second copy beside it
   }
   await colibri.stop(); // Colibri runs alone
-  return engine.load(LOGS, { name: m.name, file: m.file, ...m.load, draftType: draftType(m), unsupported: m.unsupported || '', layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' }, force);
+  return engine.load(LOGS, engineArgs(m), force);
 }
 
 /** At start: load the model used last (or the copy in the project's models folder). */
@@ -226,7 +250,8 @@ function fromApp(e) {
   return url.startsWith('app://lmzh/');
 }
 
-function wire() {
+/** `opts.openLogWindow`: opens the engine log in its own window (main.cjs). */
+function wire(opts = {}) {
   // Every handler below answers only LMZH's own page.
   const handle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, fn) => handle(channel, (e, ...args) => {
@@ -295,7 +320,12 @@ function wire() {
   ipcMain.handle('data:export', (e, toFile) => exporter.exportAll(BrowserWindow.fromWebContents(e.sender), toFile));
   ipcMain.handle('chats:export', (e, id, format, toFile) => exporter.exportChat(BrowserWindow.fromWebContents(e.sender), id, format, toFile));
   ipcMain.handle('prefs:get', () => prefs.get());
-  ipcMain.handle('prefs:set', (_e, patch) => prefs.set(patch || {}));
+  ipcMain.handle('prefs:set', (e, patch) => {
+    const next = prefs.set(patch || {});
+    // Check spelling takes effect at once, in this window's session.
+    if (patch && typeof patch.spellCheck === 'boolean') { try { e.sender.session.setSpellCheckerEnabled(next.spellCheck); } catch { /* next start */ } }
+    return next;
+  });
   ipcMain.handle('internet:status', () => internet.status());
   ipcMain.handle('internet:set', (e, on) => internet.request(BrowserWindow.fromWebContents(e.sender), on === true));
   ipcMain.handle('models:list', () => listWithFit());
@@ -341,7 +371,8 @@ function wire() {
   ipcMain.handle('slots:load', async (_e, file) => {
     const m = listModels().find((x) => x.file === String(file));
     if (!m) throw new Error('That model is no longer in your model folders.');
-    return slots.load(LOGS, { name: m.name, file: m.file, ...m.load, draftType: draftType(m), unsupported: m.unsupported || '', layers: m.info?.layers || 0, spill: spillOn(), mmproj: m.vision || '' });
+    require('./serverModels.cjs').userTook(m.file);
+    return slots.load(LOGS, engineArgs(m));
   });
   ipcMain.handle('slots:unload', (_e, file) => slots.unload(String(file)));
   slots.onChange((list) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('slots:update', list); });
@@ -362,10 +393,24 @@ function wire() {
   ipcMain.handle('engines:download', (_e, id) => engines.download(String(id)));
   ipcMain.handle('engines:cancel', () => engines.cancel());
   ipcMain.handle('engines:remove', (_e, id) => engines.remove(String(id)));
+  // Settings › Models › Engines: removing unused engines, Check for updates (a click, Internet access on),
+  // an update (sha256 from GitHub's list), the engine log level.
+  ipcMain.handle('engines:removeUnused', () => engines.removeUnused());
+  ipcMain.handle('engines:checkUpdates', () => engines.checkUpdates());
+  ipcMain.handle('engines:update', (_e, id) => engines.update(String(id)));
+  ipcMain.handle('engines:setLogLevel', (_e, v) => engines.setLogLevel(String(v)));
+  // Settings › Models › Hardware: what this PC has, a live reading, the card switches and conversation memory.
+  const hwinfo = require('./hwinfo.cjs');
+  ipcMain.handle('hardware:info', () => hwinfo.info());
+  ipcMain.handle('hardware:live', (_e, gpuToo) => hwinfo.live(gpuToo !== false));
+  ipcMain.handle('hardware:set', (_e, patch) => hwinfo.set(patch && typeof patch === 'object' ? { gpusOff: patch.gpusOff, kvOffload: patch.kvOffload } : {}));
+  ipcMain.handle('hardware:reset', () => hwinfo.reset());
+  ipcMain.handle('hardware:copy', async () => { const t = await hwinfo.text(); await clipboard.writeText(t); return t; });
   engines.onProgress((job) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engines:update', job); });
   // Images (beta): the picture engine, picture models, making pictures, and the saved pictures.
   const imageEngine = require('./imageEngine.cjs');
   const images = require('./images.cjs');
+  try { imageEngine.removeOldWorkDir(); } catch { /* tried again next start */ }
   ipcMain.handle('images:status', () => imageEngine.status());
   ipcMain.handle('images:setEngine', (_e, choice) => engines.imageSet(String(choice || 'auto')));
   ipcMain.handle('images:downloadEngine', (_e, id) => engines.download(String(id || ''), 'image'));
@@ -426,6 +471,11 @@ function wire() {
   imageEngine.onProgress((ev) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('images:progress', ev); });
   ipcMain.handle('mcp:remove', (_e, id) => mcp.remove(String(id || '')));
   ipcMain.handle('mcp:set', (e, patch) => mcp.set(patch && typeof patch === 'object' ? patch : {}, BrowserWindow.fromWebContents(e.sender)));
+  // "Edit as JSON": the tool servers in the .mcp.json format, checked, then saved (each new or changed
+  // server goes through the same scan and questions as Add).
+  ipcMain.handle('mcp:json', () => mcp.toJson());
+  ipcMain.handle('mcp:checkJson', (_e, text) => require('./mcpJson.cjs').check(String(text ?? '')));
+  ipcMain.handle('mcp:saveJson', (e, text) => mcp.fromJson(String(text ?? ''), BrowserWindow.fromWebContents(e.sender)));
   ipcMain.handle('mcp:tools', () => mcp.tools().map(({ key, serverName, tool, spec }) => ({ key, serverName, tool, spec })));
   ipcMain.handle('mcp:allowed', (_e, chatId, key) => mcp.alwaysAllowed(String(chatId || ''), String(key || '')));
   ipcMain.handle('mcp:call', (_e, chatId, key, args, answer) => mcp.call(String(chatId || ''), String(key || ''), args, String(answer || '')));
@@ -480,6 +530,19 @@ function wire() {
     return willfit.estimate(size, info, { context: 16384, kvCache: 'f16' }, withoutExtras(await hardware.specs()), engine.freeForModelsMB() - slots.heldMB().host, 0, 1, spillOn());
   });
   ipcMain.handle('models:folders', () => settings.get().modelFolders);
+  // A model's "…" menu. Each takes only a file that is one of the listed models.
+  ipcMain.handle('models:reveal', (_e, file) => modelLib.reveal(String(file), listModels(), shell));
+  ipcMain.handle('models:trash', async (_e, file) => {
+    const moved = await modelLib.trash(String(file), {
+      list: listModels(), shell,
+      // Unloaded first wherever it runs (or was unloaded for being idle, so it is not loaded again).
+      unloadMain: async (f) => { const st = engine.status(); if (st.file === f || st.idleUnloaded?.file === f) await engine.unload(); },
+      unloadExtra: async (f) => { if (slots.has(f)) await slots.unload(f); },
+    });
+    return { moved: moved.length, models: await listWithFit() };
+  });
+  ipcMain.handle('models:chatDefaults', () => modelLib.chatDefaults());
+  ipcMain.handle('models:setChatDefaults', (_e, file, value) => modelLib.setChatDefaults(String(file), value === null ? null : value, listModels()));
   ipcMain.handle('models:helpers', () => listHelpers());
   ipcMain.handle('models:setLoad', (_e, file, load) => {
     if (!listModels().some((m) => m.file === String(file))) return listWithFit(); // only models in the user's folders
@@ -517,21 +580,98 @@ function wire() {
   ipcMain.handle('chats:remove', (_e, id) => chats.remove(id));
   ipcMain.handle('chats:restore', (_e, id) => chats.restore(id));
   ipcMain.handle('chats:search', (_e, q) => chats.search(q));
+  // Settings › Privacy › Clear data (each after the window's confirm; nothing goes online).
+  const cleardata = require('./cleardata.cjs');
+  ipcMain.handle('privacy:clearCounts', () => cleardata.counts());
+  ipcMain.handle('privacy:deleteAllChats', () => cleardata.deleteAllChats());
+  ipcMain.handle('privacy:clearMemories', () => cleardata.clearMemories());
+  // Settings › Privacy › Tools you allowed: every "Always allow" answer, and taking one (or all) back.
+  // Settings › Help: version, folders, and Check for LMZH updates (a click, Internet access on; nothing is downloaded).
+  const appUpdate = require('./appUpdate.cjs');
+  const paths = require('./paths.cjs');
+  ipcMain.handle('help:info', () => ({ version: require('../package.json').version, dataDir: require('electron').app.getPath('userData'), logsDir: paths.logsDir(), channel: appUpdate.channel() }));
+  ipcMain.handle('help:check', () => appUpdate.check());
+  ipcMain.handle('help:setChannel', (_e, v) => appUpdate.setChannel(v === 'beta' ? 'beta' : 'stable'));
+  ipcMain.handle('help:openLogs', async () => { const dir = paths.logsDir(); fs.mkdirSync(dir, { recursive: true }); if (process.env.LMZH_SELFTEST) return true; return (await shell.openPath(dir)) === ''; });
+  ipcMain.handle('help:copyDataPath', async () => { const p = require('electron').app.getPath('userData'); await clipboard.writeText(p); return p; });
+  // Only a link to one of LMZH's own release pages is copied (the window cannot put anything else there this way).
+  ipcMain.handle('help:copyLink', async (_e, link) => { if (!appUpdate.isReleaseLink(link)) return false; await clipboard.writeText(String(link)); return true; });
+  // Document search: long attached text is searched with the local embedding model (127.0.0.1 only).
+  const docsearch = require('./docsearch.cjs');
+  docsearch.init({ listModels, engineArgs, logs: LOGS });
+  ipcMain.handle('docs:status', () => docsearch.status());
+  ipcMain.handle('docs:set', (_e, v) => docsearch.set(v === 'off' ? 'off' : 'auto'));
+  ipcMain.handle('docs:search', (_e, req) => docsearch.search(req && typeof req === 'object' ? req : {}));
+  // Speech to text: whisper.cpp and its model download on request; recordings are turned into text on this PC.
+  const speech = require('./speech.cjs');
+  ipcMain.handle('speech:status', () => speech.status());
+  ipcMain.handle('speech:download', (_e, what) => speech.download(what === 'model' ? 'model' : 'engine'));
+  ipcMain.handle('speech:remove', () => speech.remove());
+  ipcMain.handle('speech:arm', () => speech.arm());
+  ipcMain.handle('speech:transcribe', (_e, bytes, lang) => speech.transcribe(bytes instanceof Uint8Array ? bytes : new Uint8Array(0), String(lang || 'auto')));
+  // The code runner tool (off by default): QuickJS in WebAssembly, in its own thread, after the chat's answer.
+  const coderunner = require('./coderunner.cjs');
+  ipcMain.handle('code:status', () => coderunner.status());
+  ipcMain.handle('code:set', (_e, on) => coderunner.set(on === true));
+  ipcMain.handle('code:allowed', (_e, chatId) => coderunner.alwaysAllowed(String(chatId || '')));
+  ipcMain.handle('code:run', (_e, chatId, code, answer) => coderunner.run(String(chatId || ''), String(code || ''), answer === 'always' ? 'always' : answer === 'once' ? 'once' : ''));
+  const allowedList = require('./allowed.cjs');
+  ipcMain.handle('privacy:allowed', () => allowedList.list());
+  ipcMain.handle('privacy:revoke', (_e, item) => allowedList.revoke(item && typeof item === 'object' ? { kind: String(item.kind), chatId: String(item.chatId), key: String(item.key || '') } : {}));
+  ipcMain.handle('privacy:revokeAll', () => allowedList.revokeAll());
   ipcMain.handle('settings:chatDefaults', () => settings.get().chatDefaults);
   ipcMain.handle('settings:setChatDefaults', (_e, s) => { settings.update({ chatDefaults: chats.cleanSettings(s) }); return true; });
   ipcMain.handle('presets:list', () => presets.list());
-  ipcMain.handle('presets:save', (_e, p) => presets.save(p));
+  // With "Presets keep load settings" on, a preset also keeps the loaded model's load settings (read here,
+  // never from the window); with it off, a preset saved again keeps the load settings it already had.
+  ipcMain.handle('presets:save', (_e, p) => {
+    const st = engine.status();
+    const old = presets.list().find((x) => p && x.id === p.id);
+    const load = prefs.get().dev.presetLoad && st.load && st.file ? st.load : (old && old.load) || null;
+    return presets.save(p, load);
+  });
+  // Choosing a preset that keeps load settings: they become the loaded model's own, and it loads again
+  // with them when they differ. Only with that option on.
+  ipcMain.handle('presets:applyLoad', async (_e, id) => {
+    const p = presets.list().find((x) => x.id === String(id));
+    const load = p && presets.cleanLoad(p.load);
+    const st = engine.status();
+    if (!load || !prefs.get().dev.presetLoad) return { applied: false, reloading: false };
+    if (!st.file || !listModels().some((m) => m.file === st.file)) return { applied: false, reloading: false, reason: 'no-model' };
+    const all = settings.get().models;
+    const before = all[st.file] || {};
+    const same = ['mode', 'gpuLayers', 'cpuMoe', 'context', 'kvCache', 'flashAttn'].every((k) => before[k] === load[k]);
+    settings.update({ models: { ...all, [st.file]: { ...before, ...load } } });
+    if (!same && st.status === 'ready') { loadModel(st.file).catch(() => {}); return { applied: true, reloading: true }; }
+    return { applied: true, reloading: false };
+  });
   ipcMain.handle('presets:remove', (_e, id) => presets.remove(String(id)));
   ipcMain.handle('server:status', () => apiServer.status());
   ipcMain.handle('server:log', () => apiServer.log());
   ipcMain.handle('server:start', () => apiServer.start());
   ipcMain.handle('server:stop', () => apiServer.stop());
-  ipcMain.handle('server:configure', (_e, patch) => apiServer.configure(patch || {}));
+  ipcMain.handle('server:configure', (_e, patch) => apiServer.configure(patch && typeof patch === 'object' ? patch : {}));
+  ipcMain.handle('server:forget', () => apiServer.forget());
+  // The models loaded now (main and alongside), and which one the server loaded on request.
+  ipcMain.handle('server:loaded', () => require('./serverModels.cjs').loaded().map(({ name, where, byRequest, embedding, file }) => ({ name, where, byRequest, embedding, file })));
+  ipcMain.handle('server:unload', async (_e, file) => {
+    const f = String(file || '');
+    const sm = require('./serverModels.cjs');
+    if (!sm.loaded().some((m) => m.file === f)) throw new Error('That model is not loaded.'); // only a loaded model, never a path from the window
+    await sm.unload(f);
+    return sm.loaded();
+  });
+  // The raw engine log (read only, the engine's own log files in LMZH's logs folder).
+  const engineLog = require('./engineLog.cjs');
+  ipcMain.handle('server:engineLogs', () => engineLog.files(LOGS));
+  ipcMain.handle('server:engineLog', (_e, name, from) => engineLog.read(LOGS, String(name || ''), Number(from)));
+  ipcMain.handle('server:popLog', () => { if (typeof opts.openLogWindow === 'function') opts.openLogWindow(); return true; });
   apiServer.onEvent((kind, data) => {
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(`server:${kind}`, data);
   });
   if (apiServer.status().autoStart) apiServer.start();
-  chats.emptyOldTrash();
+  // A delete is real: anything left in the chats' bin (LMZH closed within a delete's 10 seconds) is wiped now.
+  chats.emptyTrash();
   colibri.onChange((st) => {
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send('engine:update', st);
   });
@@ -540,4 +680,4 @@ function wire() {
   });
 }
 
-module.exports = { wire, loadStartModel, listModels, loadModel, CONTEXTS, listWithFitForTest: listWithFit };
+module.exports = { wire, loadStartModel, listModels, loadModel, engineArgs, CONTEXTS, listWithFitForTest: listWithFit };

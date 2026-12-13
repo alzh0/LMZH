@@ -34,7 +34,8 @@ export const IconArrowDown = () => <svg {...base} width={16} height={16}><path d
 /** Help: a speech bubble with a question mark. */
 export const IconHelp = () => <svg {...base}><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5H11l-4 3v-3H5A1.5 1.5 0 0 1 3.5 16V7A1.5 1.5 0 0 1 5 5.5z" /><path d="M10.2 9.6a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.3M12 14.8h.01" /></svg>;
 /** Branch: a path that splits in two. */
-export const IconBranch = () => <svg {...base} width={16} height={16}><circle cx="7" cy="5.5" r="2" /><circle cx="7" cy="18.5" r="2" /><circle cx="17" cy="8.5" r="2" /><path d="M7 7.5v9M17 10.5c0 3.5-4 3.5-8.6 6.4" /></svg>;
+export const IconDots = () => <svg {...base} width={16} height={16}><path d="M6 12h.01M12 12h.01M18 12h.01" strokeWidth="2.6" /></svg>;
+export const IconBranch =() => <svg {...base} width={16} height={16}><circle cx="7" cy="5.5" r="2" /><circle cx="7" cy="18.5" r="2" /><circle cx="17" cy="8.5" r="2" /><path d="M7 7.5v9M17 10.5c0 3.5-4 3.5-8.6 6.4" /></svg>;
 /** Pin: keeps a skill on for the whole chat. */
 export const IconPin = () => <svg {...base} width={14} height={14}><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3z" /><path d="M12 14v6" /></svg>;
 export const IconX = () => <svg {...base}><path d="M6 6l12 12M18 6 6 18" /></svg>;
