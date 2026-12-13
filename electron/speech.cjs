@@ -54,8 +54,11 @@ async function transcribe(bytes, lang = 'auto') {
   if (!isWav(b)) throw new Error('The recording was not a sound file LMZH can read.');
   if (running) throw new Error('Still turning the last recording into text.');
   const language = /^(auto|[a-z]{2})$/.test(String(lang)) ? String(lang) : 'auto';
-  const file = path.join(os.tmpdir(), `lmzh-speech-${crypto.randomBytes(8).toString('hex')}.wav`);
-  fs.writeFileSync(file, b, { mode: 0o600 });
+  // The recording goes in a private folder of its own (made by mkdtemp, this user only), never straight into the
+  // shared temp folder, where another program could guess or swap the name.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lmzh-speech-'));
+  const file = path.join(dir, 'recording.wav');
+  fs.writeFileSync(file, b, { mode: 0o600, flag: 'wx' });
   const threads = String(Math.max(1, Math.min(8, os.cpus().length - 1)));
   try {
     const out = await new Promise((resolve, reject) => {
@@ -68,6 +71,7 @@ async function transcribe(bytes, lang = 'auto') {
     running = null;
     // The recording of the user's voice: wiped, not just removed.
     try { require('./wipe.cjs').wipeFile(file); } catch { fs.rmSync(file, { force: true }); }
+    try { fs.rmdirSync(dir); } catch { /* not empty: removed with the next recording's clean-up */ }
   }
 }
 

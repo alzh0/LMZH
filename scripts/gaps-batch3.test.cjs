@@ -416,6 +416,9 @@ test('security review fixes: "pick one option" refuses remote pictures; errors n
   assert.strictEqual(noPaths(`file ${path.join(tmp, 'My Models', 'x y.gguf')} gone`).includes('My Models'), false);
   assert.strictEqual(noPaths('in \\\\server\\share\\m.gguf now'), 'in … now');
   assert.strictEqual(noPaths('at /home/sam/m.gguf'), 'at …');
+  assert.strictEqual(noPaths('Model file not found: /tmp/lmzh-x/models/a.gguf'), 'Model file not found: …');
+  assert.strictEqual(noPaths("loading '/opt/models/q.gguf' now"), "loading '…' now");
+  assert.strictEqual(noPaths('Use POST /v1/chat/completions'), 'Use POST /v1/chat/completions', 'API addresses stay');
   // A failed load on request: the engine's message reaches the program without the path.
   world.main = null;
   const saved = engine.load;

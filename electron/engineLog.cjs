@@ -23,16 +23,25 @@ function read(dir, name, from = -1) {
   const n = String(name || '');
   if (!NAME.test(n)) throw new Error('Not an engine log.');
   const file = path.join(dir, n);
+  // One open handle for the size and the read, so both see the same ordinary file.
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return { text: '', size: 0, reset: true }; }
   let size = 0;
-  try { size = fs.statSync(file).size; } catch { return { text: '', size: 0, reset: true }; }
-  const f = Number(from);
-  const reset = !(Number.isInteger(f) && f >= 0 && f <= size);
-  let start = reset ? 0 : f;
-  if (size - start > MAX_READ) start = size - MAX_READ;
-  if (start >= size) return { text: '', size, reset };
-  const buf = Buffer.alloc(size - start);
-  const fd = fs.openSync(file, 'r');
-  try { fs.readSync(fd, buf, 0, buf.length, start); } finally { fs.closeSync(fd); }
+  let start = 0;
+  let reset = true;
+  let buf = Buffer.alloc(0);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { text: '', size: 0, reset: true };
+    size = st.size;
+    const f = Number(from);
+    reset = !(Number.isInteger(f) && f >= 0 && f <= size);
+    start = reset ? 0 : f;
+    if (size - start > MAX_READ) start = size - MAX_READ;
+    if (start >= size) return { text: '', size, reset };
+    buf = Buffer.alloc(size - start);
+    fs.readSync(fd, buf, 0, buf.length, start);
+  } finally { fs.closeSync(fd); }
   let text = buf.toString('utf8');
   if (start > 0 && reset) text = text.slice(text.indexOf('\n') + 1); // starts at a whole line
   return { text, size, reset };

@@ -94,7 +94,7 @@ test('Settings: the everyday spelling example, Internet access at the top of Pri
   assert.match(s, /reads "resturant" as restaurant/);
   assert.doesNotMatch(s, /kideny/);
   assert.match(s, /<PrivacyCard afterFirewall=\{\(\s*<div id="setting-internet">/, 'the switch sits right under the firewall line');
-  assert.match(read('src/components/PrivacyCard.tsx'), /<FirewallRow \/>\n\s*\{afterFirewall\}/);
+  assert.match(read('src/components/PrivacyCard.tsx'), /<FirewallRow \/>\r?\n\s*\{afterFirewall\}/);
   assert.equal((s.match(/onPrivacy=\{goInternet\}/g) || []).length, 3, 'every link inside Settings scrolls to the switch and lights it');
   assert.match(s, /\{ id: 'skills', label: 'Skills'/);
   assert.match(s, /title="Check spelling"/);
@@ -131,4 +131,13 @@ test('started offline, Chromium searches for no proxy (no "wpad" lookup on the n
   const main = read('electron/main.cjs');
   assert.match(main, /if \(!settings\.internetAccess\(\)\) app\.commandLine\.appendSwitch\('no-proxy-server'\);/);
   assert.ok(main.indexOf("appendSwitch('no-proxy-server')") < main.lastIndexOf('app.whenReady'), 'set before the app starts');
+});
+
+test('code scanning rules: the voice recording sits in a private temp folder; the engine log is read through one handle', () => {
+  const speech = read('electron/speech.cjs');
+  assert.match(speech, /fs\.mkdtempSync\(path\.join\(os\.tmpdir\(\), 'lmzh-speech-'\)\)/);
+  assert.doesNotMatch(speech, /path\.join\(os\.tmpdir\(\), `lmzh-speech-/, 'never a file straight in the shared temp folder');
+  const log = read('electron/engineLog.cjs');
+  assert.doesNotMatch(log, /statSync\(file\)/, 'no separate stat before the read');
+  assert.match(log, /fs\.fstatSync\(fd\)/);
 });

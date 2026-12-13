@@ -34,6 +34,6 @@ test('a layout saved before Images joined gets it where it usually is', () => {
 test('Check spelling is on unless turned off, and it is a setting that can be saved', () => {
   assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'electron', 'settings.cjs'), 'utf8'), /'spellCheck'/, 'in the writable list');
   const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'electron', 'main.cjs'), 'utf8');
-  assert.match(main, /ses\.setSpellCheckerDictionaryDownloadURL\('http:\/\/127\.0\.0\.1:9\/'\);\n/, 'the dictionary download points at this PC on every system');
-  assert.doesNotMatch(main, /if \(LINUX_SPELL\) \{\n\s*ses\.setSpellCheckerDictionaryDownloadURL/, 'not only on Linux');
+  assert.match(main, /ses\.setSpellCheckerDictionaryDownloadURL\('http:\/\/127\.0\.0\.1:9\/'\);\r?\n/, 'the dictionary download points at this PC on every system');
+  assert.doesNotMatch(main, /if \(LINUX_SPELL\) \{\r?\n\s*ses\.setSpellCheckerDictionaryDownloadURL/, 'not only on Linux');
 });

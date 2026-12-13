@@ -221,7 +221,7 @@ function noPaths(text) {
       t = t.replace(new RegExp(form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '…');
     }
   }
-  return t.replace(/[A-Za-z]:[\\/][^"'\n]*?(?=["'\n]|$|\.gguf\b)/g, '…').replace(/[A-Za-z]:\\[^\s"']*/g, '…').replace(/\\\\[^\s"']+/g, '…').replace(/(^|\s)\/(home|Users|mnt|media)\/[^\s"']*/g, '$1…').slice(0, 400);
+  return t.replace(/[A-Za-z]:[\\/][^"'\n]*?(?=["'\n]|$|\.gguf\b)/g, '…').replace(/[A-Za-z]:\\[^\s"']*/g, '…').replace(/\\\\[^\s"']+/g, '…').replace(/(^|[\s'"(])\/(home|Users|mnt|media|tmp|var|opt|srv|root|run|usr|etc|Volumes|private)\/[^\s"']*/g, '$1…').slice(0, 400);
 }
 
 const REPO = /^[\w.-]{1,96}\/[\w.-]{1,96}$/;

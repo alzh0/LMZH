@@ -105,7 +105,8 @@ test('Check for updates does nothing while Internet access is off', async () => 
   assert.strictEqual(calls.length, 0);
 });
 
-test('Check for updates reads GitHub\'s release list once, with no redirects, and refuses an oversized answer', async () => {
+// The stand-in release lists Windows engines only, so the rest of this test means something on Windows only.
+test('Check for updates reads GitHub\'s release list once, with no redirects, and refuses an oversized answer', { skip: !win && 'the stand-in release has Windows engines only' }, async () => {
   settings.setInternetAccess(true);
   calls.length = 0;
   answer = () => new Response('x'.repeat(5 * 1024 * 1024), { status: 200 });
